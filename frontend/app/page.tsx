@@ -1,5 +1,8 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
+import { getToken } from "@/lib/api";
 import { Logo, ThemeToggle } from "@/components/AppShell";
 import { BowlerFigure } from "@/components/Figure";
 import { ErrorBox } from "@/components/Common";
@@ -26,13 +29,15 @@ const TRUST = [
 
 export default function Home() {
   const sample = useSampleAnalysis();
+  const router = useRouter();
+  useEffect(() => { if (getToken()) router.replace("/home"); }, [router]);  // signed in: straight to the app
   return (
     <div>
       <header className="mk-top">
         <Logo />
         <nav className="row" style={{ gap: 8 }}>
           <Link href="/about" className="btn ghost sm">How it works</Link>
-          <Link href="/deliveries" className="btn ghost sm">My deliveries</Link>
+          <Link href="/home" className="btn ghost sm">Open BowlIQ</Link>
           <ThemeToggle />
         </nav>
       </header>

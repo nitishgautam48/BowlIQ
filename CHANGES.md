@@ -1,3 +1,206 @@
+# v7.1: fixes for session analysis, 3D sync and Ask
+
+* **Key moments, angles and overlay were wrong for clips analysed through a session (Capture).**
+  * **Cause:** the session path analysed a re-encoded copy of each clip instead of the original. Re-encoding lost
+    phone slow-motion metadata and variable-frame-rate timing, which moved back-foot contact, front-foot contact and
+    release, and with them every angle and the drawn skeleton.
+  * **Measured on the 14 labelled regression clips:** the re-encoded copies gave 5 failures, the originals 0.
+  * **Fix:** a session delivery is now analysed from the original file, exactly like a single-clip upload. Its span in
+    a long video is passed as a trim, the same mechanism the single-clip trim uses. Nothing is tuned to a particular
+    clip.
+  * A new test asserts that a clip analysed in a session gives the same key moments, frame count and metric values as
+    the same clip uploaded on its own.
+* **Angles in the video player didn't match the metrics (and could sit on the wrong leg).**
+  * **Cause:** the live overlay guessed the front leg from the bowling arm and re-measured the angle from the drawn
+    pixels. The analysis decides the front leg from the feet, because pose models swap left and right labels depending
+    on the side you film from, and it measures angles from the corrected skeleton.
+  * **Fix:** `keypoints.json` now carries the analysis's front leg and the measured front-knee and trunk angle per
+    frame. The overlay draws that leg and labels it with those numbers, the same as the annotated video. At the key
+    moments it shows exactly the reported metrics, and a test checks this.
+  * Joints outside the picture are no longer drawn, so limbs don't point out of the frame.
+* **3D body on the wrong side of the stumps.**
+  * A right-arm bowler over the wicket was placed round the wicket (and the same for left-armers), a sign error in
+    the pitch placement.
+  * Over the wicket is now the default, and the 3D panel has an **Over the wicket / Round** switch, remembered on the
+    device. One camera can't tell which side of the stumps the bowler is on.
+  * The switch works from the body's actual landing point, so analyses made before this fix display correctly too.
+* **The 3D body was wrong for front-on and behind videos.**
+  * **Measured on the labelled clips:** with the camera looking along the pitch, the single-camera 3D stride at front
+    foot contact collapses to 0.03–0.18 × height, against 0.64–0.71 × on side-on and diagonal clips. This is a limit
+    of one-camera 3D (MotionBERT gives the same collapse with or without the 2D anchoring), not a tuning problem.
+  * The 3D body now carries a reliability flag, set from the camera view and from the stride itself (under
+    0.35 × height). When it's unreliable, the panel says so and why, opens on the camera's own viewpoint (where the 3D
+    matches the video), and hides the side-on angle labels.
+* **Front-on and behind clips reported side-on angles (knees, trunk) that one camera can't measure.** They were
+  filled in from that same collapsed 3D. They now stay "Needs a side-on clip" unless two synced cameras measured them.
+  The front-view angles (side bend, bowling arm from vertical, hip–shoulder separation) are still measured. A test
+  covers this.
+* **The live overlay drew side-on angles on front-on and behind videos.** It now draws that view's angles, the same as
+  the annotated video (`keypoints.json` carries the view).
+* **The 3D body drifted out of step with the video beside it.** The served video plays the release window in slow
+  motion (repeated frames), but the 3D panel converted video time to frames as if it didn't. It now uses the same
+  mapping as the main player.
+* **Groq for Ask and the report text.**
+  * Set `GROQ_API_KEY` (free at console.groq.com). With `BOWLIQ_LLM_PROVIDER=auto` (the default), Groq is tried
+    first and Gemini second. `groq` or `gemini` uses only that one.
+  * `GROQ_MODEL=auto` picks from the models your key can use. The same rules apply as for Gemini: only your stored
+    numbers, sources cited, every number checked.
+  * Busy, rate-limited or retired models are skipped. New `python -m app.cli.llm_check` checks both providers without
+    printing keys.
+* **Gemini model choice, reworked.**
+  * Models Google reports as retired ("no longer available to new users") are never retried.
+  * Overloaded or slow models go to the back of the queue for 3 minutes.
+  * A pinned `GEMINI_MODEL` no longer blocks the fallback.
+  * There's an overall time limit, and "Google's servers are overloaded" when that's the cause.
+* **Ask can build your plan.** "Build my 2 week plan" (typos fine) creates it directly from the session you're
+  viewing or your latest analysed session, offers to replace an existing plan, and links to it. No language model is
+  needed for this.
+* **Video player: the skeleton didn't follow playback, and the video reloaded mid-viewing.**
+  * The frame sync was set up before the video element existed (it appears when the signed media link arrives), so
+    it never attached. It now attaches when the video appears.
+  * The video's address no longer changes when the media link refreshes.
+* **The 3D body moves with the main video.** The **Follow main video** switch is on by default: playing or stepping
+  the main player shows the same frame in 3D. Checked in a browser: the 3D frame always equals the main frame minus the
+  start of the 3D window.
+* **Re-analyse:** a session report has a **Re-analyse** button (`POST /sessions/{id}/analyse?all=true`). Use it on
+  sessions analysed with v7.0 so their balls are measured from the original video.
+* **Ask said "Gemini didn't answer".**
+  * **Cause:** a 15 s timeout, too short for Gemini 2.5 Flash "thinking" over your data, and the real error was
+    hidden.
+  * **Fix:** one shared Gemini helper (used by Ask and the report writer):
+    * a 60 s timeout;
+    * thinking switched off on Flash models (fast, and it can't leave an empty reply), with an automatic fallback for
+      models that refuse that setting;
+    * retries on timeouts and rate limits;
+    * a plain reason when it still fails (key rejected, free-tier limit, unknown model, no connection).
+  * The backend log now records the error (never the key).
+* **Ask said Gemini didn't know `gemini-2.5-flash`.** Google is retiring Gemini 2.5 Flash (around 1 December 2026),
+  and requests to it can already return 404.
+  * `GEMINI_MODEL=auto` is now the default: BowlIQ asks Gemini which models your key can use and picks the newest
+    stable Flash model.
+  * A pinned model that has been retired falls back to the same automatic choice, for Ask, the report writer and the
+    video check.
+  * The old error message told you to set the very model that had failed; that's fixed too.
+  * A model that is overloaded (503 "high demand") or too slow (504 / timeout) is skipped for the next best model,
+    which is then kept. Gemini 3 models get the minimal thinking level, or LOW where a model refuses MINIMAL (never
+    "no setting", which means the model's slow default). If Google's `v1` API refuses a request
+    option, the request is retried on `v1beta`.
+  * New `python -m app.cli.gemini_check`: lists the models your key can use and sends one tiny test request, without
+    printing the key.
+  * A 404 is only reported as a model problem when the error is about a model; any other error now shows a short
+    version of Gemini's own message.
+
+# v7.0: the sessions app and the training loop
+
+A product upgrade, not a restyle: same design system, rebuilt around sessions.
+
+* **Onboarding:** four skippable steps (profile, goal, animated filming guide, first session). Editable later in
+  Settings → Profile & goal.
+* **Home:**
+  * focus fix with its cue and drill;
+  * Start session;
+  * latest session;
+  * sparklines (speed, focus metric, consistency);
+  * plan progress with today's checklist;
+  * this week's workload.
+* **Capture:**
+  * **Record:** browser camera, mobile-first, with a live in-browser pose check (fps, whole body, side-on) and a green
+    Ready state.
+  * **Upload:** one long video, or up to 20 clips with a drag-and-drop queue.
+  * **Review filmstrip** before analysis: preview, trim, split, merge, delete, add a missed ball.
+  * Per-ball progress, with results opening as each finishes.
+* **Session report:**
+  * header with median ± spread, consistency and action type;
+  * three story cards;
+  * ball-by-ball strip;
+  * charts: metric by ball, release scatter with the 95 % ellipse, kinematic sequence curves with peaks, phase bar;
+  * top fixes with best and worst ball frames;
+  * comparison with the previous session.
+* **Delivery view:**
+  * video and 3D on one timeline, open by default;
+  * key-number cards with "How we measured this";
+  * annotations (line, angle, circle, freehand, text), autosaved;
+  * comments pinned to frames.
+* **Training loop:** a 14-day plan from the top fixes (drills from `coaching_notes.md`), a daily checklist, a re-test
+  reminder, and an automatic before/after when the next session is analysed.
+* **Share:** read-only links for a session or delivery (revocable, media signed per analysis), a 1080×1350 Action
+  card PNG, and the session PDF.
+* **Ask your analysis:** a Gemini side panel. It retrieves only your stored data and the coaching notes, cites
+  sources, validates every number, and says "I don't have data for that."
+* **Polish:**
+  * skeletons, empty states, toasts and optimistic updates;
+  * keyboard shortcuts;
+  * mobile tab bar;
+  * installable PWA;
+  * WCAG AA check with axe-core at 390, 768 and 1440 px.
+* **Backend:**
+  * schema v4 (`training_plan`, `share_link`);
+  * new routes for review, clips, trim, thumbnails, dashboard, plans, annotations, comments, share, session PDF, Ask
+    and the browser pose model;
+  * the summary gained `per_ball`, evidence balls, kinematic curves and `vs_previous`;
+  * WebM recordings are converted to constant-frame-rate MP4.
+* **Fixed:** CORS didn't allow `PATCH`, so trims, session edits and plan ticks from the browser would have failed.
+
+# v6.0: 3D body reconstruction, Measured 3D and the 3D viewer
+
+* **Reconstruction:**
+  * A `Body3DEstimator` interface with **GVHMR** (an SMPL-X body from the bowler's own track and 2D keypoints,
+    run in GVHMR's environment) and the rigged **lifted** skeleton as the always-available fallback.
+  * Post-processing: constant shape, anatomical joint limits, One-Euro smoothing on rotations, foot locking during
+    contacts (planted-foot drift 0.000 m on the test clips), pitch alignment, and scale from your height.
+  * Missing SMPL-X / GVHMR files are named with their exact path; the skeleton-based body is used meanwhile.
+* **Measured 3D (two cameras):**
+  * motion-refined audio sync;
+  * calibration from pitch markings or a checkerboard;
+  * Pose2Sim triangulation and OpenSim inverse kinematics.
+  * Labelled "Measured 3D", with higher confidence.
+* **Exports:** an animated skinned GLB (about 240 KB; 0 errors and 0 warnings from the Khronos glTF validator) and a
+  JSON of joints, angles, COM and events per delivery.
+* **Viewer:** React Three Fiber on the results page: presets, a timeline synced with the video, overlays, ghost
+  mode, lazy loading and a stick-figure fallback.
+  * Tested end to end in a production build (real backend, real clip): no console errors, video and 3D frame-exact.
+  * Frame rate: only measurable here with software rendering (14.5 fps on the CPU). The scene is small (one
+    ~2.5k-vertex body, one 1024 px shadow map), but 60 fps on your GPU isn't measured.
+* **Bugs found and fixed while testing:**
+  * The height reached the 3D stage in cm, which built a 183 m body. It's fixed, and guarded so it can't recur.
+  * A tilt correction from the contact feet leaned the body 6–18° forward (perspective). It's off by default now.
+  * drei's GLTF decoders needed WebAssembly, which the app's security policy blocks. Our files aren't
+    compressed, so the decoders are off.
+* **Validation, 3D (skeleton-based body) minus 2D on 6 side-on clips:**
+  * front knee at FFC: 5 of 6 within 7°, mean 4.5°;
+  * back knee at BFC: 2 of 6, mean 10.4°;
+  * trunk flexion at release: 6 of 6, mean 2.3°.
+  * The GVHMR body couldn't be validated here: it needs your licensed SMPL-X file. Run
+    `scripts/validate_body3d.py` once it's installed.
+
+# v5.0: sessions and the analytics engine
+
+BowlIQ goes from one clip at a time to **training sessions**: upload one long video, get every delivery analysed,
+plus session-level analytics. Every existing endpoint is unchanged; each session delivery is an ordinary analysis.
+README → "Sessions (v5.0)" has the details and the API table.
+
+* **Data model:** profile (name, height, arm, bowling type, level, goal) → sessions (date, nets/match, notes) →
+  deliveries. Database schema v3, migrated automatically from v2 (tested).
+* **Automatic segmentation** of videos up to 10 minutes: run-up (sustained travel) → gather (arms up) → release →
+  end of follow-through, then each delivery is cut and analysed, with progress per delivery. Deliveries can be
+  merged, split, deleted or added by hand (only those are re-analysed).
+  * **Measured:** on five real side-on deliveries joined into one video, all 5 were found, with release errors of
+    0.02–0.13 s and no false detections.
+  * **End to end** on this test machine's CPU: 24 s of video → 5 deliveries segmented, analysed and summarised in
+    128 s.
+* **Analytics modules** in `app/analytics/` with unit tests: kinematic sequence, centre of mass (de Leva), action
+  type (Portus et al.), phases, consistency (CV, release scatter, DTW repeatability, anomalies), fatigue, workload
+  (ACWR), and the pace model (ridge + LOSO, optional XGBoost + SHAP, from 100 deliveries).
+* **Session summary:** medians ± IQR, best ball, consistency score, fatigue flags, kinematic-sequence summary, top 3
+  fixes judged on the medians (with how many balls had each), and strengths.
+* **Honest limits:**
+  * The kinematic sequence needs 60 fps or more: at 30 fps a frame is about as long as the gap between segment
+    peaks, so the order is marked Low confidence.
+  * The pelvis and shoulder rotations and the action type need the 3D pose.
+  * The pace model stays off until 100 deliveries with a measured ball speed exist.
+* **Not done:** a frontend for sessions. The API is complete and tested; the web app still shows single
+  deliveries (each session delivery appears in My deliveries).
+
 # v4.1: front/back leg from either side of the pitch, 2D-anchored 3D
 
 **Leg roles no longer depend on which side the camera is on.**

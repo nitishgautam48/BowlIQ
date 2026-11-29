@@ -1,0 +1,10 @@
+"""Two-camera checkerboard calibration (see app/cli/calibrate.py for the filming steps)."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.cli.calibrate import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

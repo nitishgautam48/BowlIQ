@@ -105,8 +105,9 @@ def brief(video: Path, duration_s: float) -> tuple[Optional[ClipBrief], Optional
         return None, f"Gemini couldn't be reached ({type(exc).__name__})."
     part = types.Part(inline_data=types.Blob(data=data, mime_type="video/mp4"), video_metadata=types.VideoMetadata(fps=fps))
     config = types.GenerateContentConfig(response_mime_type="application/json", response_schema=ClipBrief, temperature=0.1)
-    model = settings.gemini_video_model or settings.gemini_model
-    for attempt in range(2):
+    from app.core.gemini import model_for, pick_model
+    model = model_for(client, settings.gemini_video_model or settings.gemini_model)
+    for attempt in range(3):
         try:
             resp = client.models.generate_content(model=model, contents=[part, PROMPT], config=config)
             b = ClipBrief.model_validate_json(resp.text or "")
@@ -117,6 +118,9 @@ def brief(video: Path, duration_s: float) -> tuple[Optional[ClipBrief], Optional
             return b, None
         except Exception as exc:  # network, quota, invalid JSON: retry once if transient, else give up quietly
             transient = any(c in str(exc) for c in ("429", "500", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE", "timed out"))
+            if attempt < 2 and ("404" in str(exc) or "NOT_FOUND" in str(exc)):  # retired model: choose automatically
+                model = pick_model(client, refresh=True)
+                continue
             if attempt == 0 and transient:
                 time.sleep(2.0 + random.random())  # noqa: S311  # nosec B311 (retry jitter)
                 continue

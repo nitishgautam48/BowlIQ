@@ -5,19 +5,25 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/Icons";
 import { useSettings } from "@/lib/settings";
 import { getBowlers, getHealth, getToken, setToken } from "@/lib/api";
+import { AskPanel } from "@/components/AskPanel";
+import { Shortcuts } from "@/components/Shortcuts";
+import { useAsk } from "@/lib/askContext";
 import type { BowlerSummary } from "@/types/analysis";
 
 const NAV: [string, string, string, string][] = [
-  ["/new", "New analysis", "New", "new"],
-  ["/deliveries", "My deliveries", "Deliveries", "list"],
-  ["/profile", "Bowler profiles", "Profile", "user"],
-  ["/compare", "Compare", "Compare", "cols"],
+  ["/home", "Home", "Home", "home"],
+  ["/capture", "Capture", "Capture", "cam"],
+  ["/sessions", "Sessions", "Sessions", "list"],
+  ["/plan", "Training plan", "Plan", "check"],
+  ["/deliveries", "All deliveries", "Balls", "film"],
   ["/settings", "Settings", "Settings", "set"],
 ];
+const TABS = ["/home", "/capture", "/sessions", "/plan", "/settings"];
 
 function current(path: string): string {
-  if (path.startsWith("/processing")) return "/new";
-  if (path.startsWith("/results")) return "/deliveries";
+  if (path.startsWith("/processing") || path.startsWith("/new")) return "/capture";
+  if (path.startsWith("/results")) return "/sessions";
+  if (path.startsWith("/profile") || path.startsWith("/compare")) return "/deliveries";
   return NAV.find(([h]) => path.startsWith(h))?.[0] ?? "";
 }
 
@@ -122,6 +128,15 @@ export function SignOut() {
   );
 }
 
+function AskButton() {
+  const { setOpen, open } = useAsk();
+  return (
+    <button className="btn sm" onClick={() => setOpen(!open)} aria-expanded={open} aria-label="Ask your analysis (shortcut /)" title="Ask your analysis (/)">
+      <Icon name="spark" color="var(--gtx)" /><span className="hide-sm">Ask</span>
+    </button>
+  );
+}
+
 export function AppShell({ title, actions, children }: { title: string; actions?: React.ReactNode; children: React.ReactNode }) {
   const path = usePathname();
   const cur = current(path);
@@ -130,6 +145,7 @@ export function AppShell({ title, actions, children }: { title: string; actions?
   return (
     <>
       <title>{`${title} · BowlIQ`}</title>
+      <a href="#main" className="skip">Skip to content</a>
       <aside className="shell-side" aria-label="Main navigation">
         <div style={{ padding: "4px 4px 20px" }}><Logo /></div>
         {NAV.map(([href, label, , icon]) => (
@@ -138,6 +154,7 @@ export function AppShell({ title, actions, children }: { title: string; actions?
           </Link>
         ))}
         <div style={{ flex: 1 }} />
+        <Link href="/new" className="nav-item" title="Single clip (classic)"><Icon name="new" /><span className="lbl">Single clip</span></Link>
         <Link href="/about" className="nav-item" title="How it works"><Icon name="info" /><span className="lbl">How it works</span></Link>
       </aside>
       <div className="shell-main">
@@ -145,19 +162,22 @@ export function AppShell({ title, actions, children }: { title: string; actions?
           <h1 style={{ fontSize: 18, fontWeight: 600 }}>{title}</h1>
           <div className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
             {actions}
-            <BowlerPicker />
+            <AskButton />
+            <span className="hide-sm"><BowlerPicker /></span>
             <ThemeToggle />
-            <SignOut />
+            <span className="hide-sm"><SignOut /></span>
           </div>
         </header>
         <OfflineBanner />
-        <main className="shell-content">{children}</main>
+        <main className="shell-content" id="main">{children}</main>
       </div>
       <nav className="tabbar" aria-label="Main navigation">
-        {NAV.map(([href, , short, icon]) => (
+        {NAV.filter(([href]) => TABS.includes(href)).map(([href, , short, icon]) => (
           <Link key={href} href={href} aria-current={cur === href ? "page" : undefined}><Icon name={icon} />{short}</Link>
         ))}
       </nav>
+      <AskPanel />
+      <Shortcuts />
     </>
   );
 }

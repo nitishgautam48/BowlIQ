@@ -177,7 +177,7 @@ class Report(BaseModel):
     headline_sub: str
     strengths_text: str
     limits_note: str
-    generated_by: Literal["gemini", "template"]
+    generated_by: Literal["gemini", "groq", "template"]
 
 
 class SyncInfo(BaseModel):

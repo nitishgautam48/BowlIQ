@@ -32,6 +32,9 @@ class Settings:
     gemini_model: str
     gemini_video: bool  # optional first pass: Gemini watches the clip and gives hints (sends the clip to Google)
     gemini_video_model: str
+    groq_api_key: str  # optional: Groq (OpenAI-compatible) for Ask and the report text, instead of / before Gemini
+    groq_model: str
+    llm_provider: str  # auto (Groq first when its key is set, then Gemini) | groq | gemini
     cors_origins: list[str]
     allowed_hosts: list[str]
     api_tokens_raw: str
@@ -58,6 +61,8 @@ class Settings:
     min_duration_s: float = 1.0
     max_duration_s: float = 30.0
     max_long_side: int = 1280
+    session_max_upload_bytes: int = 4 * 1024 * 1024 * 1024  # one long session video (10 min of 1080p ≈ 1–2 GB)
+    session_max_duration_s: float = 600.0
     baseline_min_deliveries: int = 10
     media_link_ttl_s: int = 6 * 3600
     sample_bowler: str = "Sample (synthetic)"
@@ -73,9 +78,12 @@ class Settings:
             samples_dir=BACKEND_DIR / "samples",
             pose_delegate=os.getenv("BOWLIQ_POSE_DELEGATE", "auto").lower(),
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-            gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+            gemini_model=os.getenv("GEMINI_MODEL", "auto").strip() or "auto",
             gemini_video=_bool("BOWLIQ_GEMINI_VIDEO", False),
             gemini_video_model=os.getenv("GEMINI_VIDEO_MODEL", "").strip(),
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            groq_model=os.getenv("GROQ_MODEL", "auto").strip() or "auto",
+            llm_provider=(os.getenv("BOWLIQ_LLM_PROVIDER", "auto").strip().lower() or "auto"),
             cors_origins=_list("BOWLIQ_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
             allowed_hosts=_list("BOWLIQ_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver"),
             api_tokens_raw=os.getenv("BOWLIQ_API_TOKENS", "").strip(),
@@ -110,6 +118,9 @@ class Settings:
     @property
     def secret_file(self) -> Path:
         return self.storage_dir / ".signing_key"
+
+    def session_dir(self, session_id: str) -> Path:
+        return self.storage_dir / "sessions" / session_id
 
     def analysis_dir(self, analysis_id: str) -> Path:
         return self.storage_dir / "analyses" / analysis_id

@@ -167,6 +167,130 @@ time per stage (`stages[].seconds`) and `timings.pose_ms_per_frame`.
 * No NVIDIA GPU: `pip install onnxruntime==1.23.2 torch` instead (CPU; slower but works).
 * Back to MediaPipe only: set `BOWLIQ_POSE_BACKEND=mediapipe` in `.env`.
 
+## Sessions (v5.0): one long video, every delivery
+
+The web app doesn't have a sessions screen yet; use the API (it's all local). With the backend running, in
+PowerShell, first set your token (from `backend\storage\.api_token`, or your `BOWLIQ_API_TOKENS` entry):
+
+```powershell
+$h = @{ Authorization = "Bearer $(Get-Content E:\bowliq\backend\storage\.api_token)" }
+```
+
+Set your profile once:
+
+```powershell
+Invoke-RestMethod -Method Put -Uri http://localhost:8000/api/v1/profile -Headers $h -ContentType "application/json" -Body '{"name":"Me","height_cm":180,"bowling_arm":"right","bowling_type":"fast","level":"club","goal":"more pace"}'
+```
+
+Create a session and upload a video (up to 10 minutes). `curl.exe` is built into Windows:
+
+```powershell
+$s = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/sessions -Headers $h -ContentType "application/json" -Body '{"type":"nets"}'
+```
+
+```powershell
+curl.exe -H "Authorization: Bearer $(Get-Content E:\bowliq\backend\storage\.api_token)" -F "video=@E:\videos\nets_session.mp4" "http://localhost:8000/api/v1/sessions/$($s.id)/upload"
+```
+
+Watch the progress (run it again until `status` is `ready`):
+
+```powershell
+(Invoke-RestMethod -Uri "http://localhost:8000/api/v1/sessions/$($s.id)/progress" -Headers $h).deliveries | Format-Table number, status, progress, stage, release_s
+```
+
+Session summary, workload and a trend:
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8000/api/v1/sessions/$($s.id)/summary" -Headers $h | ConvertTo-Json -Depth 6
+```
+
+```powershell
+Invoke-RestMethod -Uri http://localhost:8000/api/v1/workload -Headers $h | ConvertTo-Json -Depth 4
+```
+
+```powershell
+Invoke-RestMethod -Uri http://localhost:8000/api/v1/trends/stride_length_pct_height -Headers $h | ConvertTo-Json -Depth 4
+```
+
+The interactive API docs at http://localhost:8000/api/v1/docs list every session endpoint and let you try them.
+
+Optional, for the XGBoost + SHAP stage of the pace model:
+
+```powershell
+pip install -r requirements-analytics.txt
+```
+
+## 3D body (v6.0): GVHMR + SMPL-X (optional, for the full body model)
+
+Without this, BowlIQ shows its skeleton-based 3D body (nothing to install). For GVHMR's SMPL-X body:
+
+1. Register and download the models yourself: SMPL-X at https://smpl-x.is.tue.mpg.de (SMPL-X v1.1, NPZ) and SMPL at
+   https://smpl.is.tue.mpg.de (SMPL for Python v1.1.0).
+2. Install Miniconda (https://docs.anaconda.com/miniconda/), then in an **Anaconda Prompt**, one command at a time:
+
+```powershell
+cd E:\
+```
+```powershell
+git clone https://github.com/zju3dv/GVHMR
+```
+```powershell
+cd E:\GVHMR
+```
+```powershell
+conda create -y -n gvhmr python=3.10
+```
+```powershell
+conda activate gvhmr
+```
+```powershell
+pip install -r requirements.txt
+```
+```powershell
+pip install -e .
+```
+
+3. Put the files in place. GVHMR's checkpoints come from the Google Drive link in `E:\GVHMR\docs\INSTALL.md`:
+
+```powershell
+mkdir E:\GVHMR\inputs\checkpoints\body_models\smplx, E:\GVHMR\inputs\checkpoints\body_models\smpl, E:\bowliq\backend\models\body_models\smplx -Force
+```
+```powershell
+copy $env:USERPROFILE\Downloads\SMPLX_NEUTRAL.npz E:\GVHMR\inputs\checkpoints\body_models\smplx\
+```
+```powershell
+copy $env:USERPROFILE\Downloads\SMPLX_NEUTRAL.npz E:\bowliq\backend\models\body_models\smplx\
+```
+```powershell
+copy $env:USERPROFILE\Downloads\basicmodel_neutral_lbs_10_207_0_v1.1.0.pkl E:\GVHMR\inputs\checkpoints\body_models\smpl\SMPL_NEUTRAL.pkl
+```
+
+4. Tell BowlIQ where GVHMR is: edit `E:\bowliq\backend\config\pipeline.yaml` → `body3d:` →
+   `repo_dir: "E:/GVHMR"` and `python: "C:/Users/<you>/miniconda3/envs/gvhmr/python.exe"`. Restart the backend.
+   The next analysis says "3D body model (GVHMR, SMPL-X)" in the 3D view; if a file is missing, the analysis
+   warnings name it with its exact path.
+
+5. Check the 3D angles against 2D on the side-on test clips:
+
+```powershell
+cd E:\bowliq\backend
+```
+```powershell
+.\.venv\Scripts\python scripts\validate_body3d.py
+```
+
+### Two-camera Measured 3D (optional)
+
+```powershell
+pip install -r requirements-twocam.txt
+```
+```powershell
+pip install --no-deps pose2sim==0.10.50
+```
+
+Then upload a delivery with both clips, calibrate it (pitch markings via `PUT /api/v1/analysis/<id>/calibration`,
+or `python scripts\calibrate_checkerboard.py --help` for the checkerboard method) and recompute it.
+
 ## Optional
 
 Separate worker process (instead of the one built into the API): set `BOWLIQ_EMBEDDED_WORKER=false` in `.env`, restart
@@ -235,6 +359,71 @@ python scripts\make_sample.py
 * Port in use → `netstat -ano | findstr :8000`, then close that program, or start with `--port 8001` and set
   `NEXT_PUBLIC_API_URL=http://localhost:8001` in `frontend\.env.local` (then `npm run build` again).
 
+## Updating to v7.0 (sessions app, training plan, share, Ask)
+
+Stop both terminals first (Ctrl+C). Unzip over the project (your `.env`, `storage`, `models` and `.venv` are kept):
+
+```powershell
+Expand-Archive -Path "$env:USERPROFILE\Downloads\BowlIQ.zip" -DestinationPath E:\ -Force
+```
+
+Backend: no new Python packages. The database migrates itself to schema v4 on start. Run the tests:
+
+```powershell
+cd E:\bowliq\backend; .\.venv\Scripts\Activate.ps1; python -m pytest -q -m "not slow"
+```
+
+Expect `259 passed, 9 deselected` (about 10 minutes on the CPU).
+
+Frontend: one new package (`@mediapipe/tasks-vision`, the in-browser pose check for Record):
+
+```powershell
+cd E:\bowliq\frontend; npm ci; npm run build
+```
+
+Start both as usual (Terminal 1 `uvicorn app.main:app`, Terminal 2 `npm start`), then open http://localhost:3000.
+Signed in, it goes straight to **Home**; a first visit shows the four welcome steps.
+
+**Record on your phone.** Browsers allow the camera only on `https://` or `localhost`. To use Record from a phone,
+serve BowlIQ over HTTPS (for example the Caddy set-up in `deploy/`), or film with the camera app and use **Upload**
+(this also gets the phone's 120/240 fps slow motion, which the browser can't record).
+
+**Ask your analysis** uses your Gemini key. The free tier is enough. Add it to `backend\.env` if you haven't already:
+
+```powershell
+notepad E:\bowliq\backend\.env
+```
+
+Put `GEMINI_API_KEY=` followed by your key on its own line, save, and restart the backend.
+
+**Use Groq for Ask (recommended: fast, generous free tier).** Create a key at https://console.groq.com/keys, then open
+your settings file:
+
+```powershell
+notepad E:\bowliq\backend\.env
+```
+
+Add this line with your key and save (keep `GEMINI_API_KEY` too if you like: it becomes the backup):
+
+```
+GROQ_API_KEY=your_groq_key_here
+```
+
+Restart the backend, then check it:
+
+```powershell
+cd E:\bowliq\backend; .\.venv\Scripts\Activate.ps1; python -m app.cli.llm_check
+```
+
+**If Ask says the assistant is unavailable**, check your Gemini set-up. This lists the models your key can use and sends
+one tiny test request (your key is never printed):
+
+```powershell
+cd E:\bowliq\backend; .\.venv\Scripts\Activate.ps1; python -m app.cli.gemini_check
+```
+
+**Install as an app:** in Chrome or Edge, open BowlIQ and choose *Install BowlIQ* from the address bar.
+
 ## Updating an existing install (v4.0)
 
 Stop both terminals first (Ctrl+C). Then, in a new PowerShell window:
@@ -250,7 +439,7 @@ cd E:\bowliq\backend
 python -m pytest -q -m "not slow"
 ```
 
-Expect `173 passed, 7 deselected`. The slow invariance tests run the real pose model on augmented copies of the sample clip
+Expect `227 passed, 9 deselected`. The slow invariance tests run the real pose model on augmented copies of the sample clip
 (about 2–4 minutes):
 
 ```powershell

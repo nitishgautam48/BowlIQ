@@ -118,3 +118,24 @@ def test_single_camera_cannot_see_it_but_3d_can():
 def test_wrong_offset_or_missing_coverage_is_refused():
     side, sec = _kin(200, SIDE_FPS, Side()), _kin(60, SEC_FPS, Behind())  # second clip ends before release
     assert reconstruct(side, sec, OFFSET, _ev(SIDE_FPS)).reason is not None
+
+
+def test_front_or_behind_clip_keeps_side_angles_unmeasured():
+    """Filmed along the pitch, one camera can't recover depth along the run, so a side-on angle that 2D couldn't
+    measure is NOT filled in from the single-camera 3D (it stays 'Needs a side-on clip'); from a side-on clip, and with
+    two synced cameras, the 3D value is still used."""
+    from types import SimpleNamespace as NS
+
+    from app.pipeline import lift3d
+    from app.pipeline.metrics import Measurement
+    ev = NS(bfc=NS(confidence="High"), ffc=NS(confidence="High"), release=NS(confidence="High"))
+    need = Measurement("front_knee_angle_ffc", None, "°", "side-on", None, "FFC", None, "", False,
+                       reason="Needs a side-on clip: this one is filmed from behind the bowler.")
+    a3 = {"front_knee_angle_ffc": {"value": 150.0, "frame": 10, "event": "FFC", "plane_offset_deg": 60.0}}
+    for view in ("behind", "front-on"):
+        out, rep = lift3d.apply_sources([need], a3, ev, view)
+        assert out[0].measured is False and out[0].reason.startswith("Needs a side-on clip") and not rep
+    out, _ = lift3d.apply_sources([need], a3, ev, "behind", measured=True)  # two calibrated cameras: real 3D
+    assert out[0].measured and out[0].value == 150.0
+    out, _ = lift3d.apply_sources([need], a3, ev, "side-on")  # side-on clip: 3D fills a foreshortened 2D gap as before
+    assert out[0].measured and out[0].value == 150.0

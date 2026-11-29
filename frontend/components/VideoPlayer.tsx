@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckDetection } from "@/components/CheckDetection";
 import { Icon } from "@/components/Icons";
 import { videoUrl } from "@/lib/api";
+import { publishFrame } from "@/lib/frameBus";
 import { frameToTime, isSlowmo, timeToFrame } from "@/lib/frames";
 import type { AnalysisResult, KeypointsResponse } from "@/types/analysis";
 
@@ -111,7 +112,15 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, kp: KeypointsRespons
   if (!fr) return;
   const s = Math.max(0.8, Math.min(W, H) / 600);
   const idx = (n: string) => kp.joints.indexOf(n);
-  const P = (n: string): Pt => { const i = idx(n); const p = i >= 0 ? fr[i] : undefined; return p && p[2] >= 0.5 ? [p[0] * W, p[1] * H] : null; };
+  // joints outside the picture (estimated while off-screen) aren't drawn, so no limb points out of the frame
+  const P = (n: string): Pt => {
+    const i = idx(n); const p = i >= 0 ? fr[i] : undefined;
+    return p && p[2] >= 0.5 && p[0] >= -0.01 && p[0] <= 1.01 && p[1] >= -0.01 && p[1] <= 1.01 ? [p[0] * W, p[1] * H] : null;
+  };
+  const measured = (k: "front_knee" | "trunk"): number | null => {
+    const v = kp.angles?.[k]?.[Math.max(0, Math.min(kp.frames.length - 1, f))];
+    return v != null && Number.isFinite(v) ? v : null;
+  };
   const col = opts.color || GREEN;
   if (opts.skeleton) {
     ctx.lineCap = "round";
@@ -129,12 +138,17 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, kp: KeypointsRespons
       ctx.beginPath(); ctx.arc(p[0], p[1], 4.5 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
   }
-  if (opts.angles && opts.view === "second") {
+  if (opts.angles && (opts.view === "second" || kp.view === "second")) {
     drawSecondViewAngles(ctx, P, opts.arm, s);
   } else if (opts.angles) {
-    const front = opts.arm === "right" ? "left" : "right";
+    // the front leg as the analysis decided it (from the feet); the label is the measured angle, as in the annotated
+    // video and the metrics (older analyses without these fall back to the arm rule and the drawn angle)
+    const front = kp.front_leg ?? (opts.arm === "right" ? "left" : "right");
     const hip = P(`${front}_hip`), knee = P(`${front}_knee`), ank = P(`${front}_ankle`);
-    if (hip && knee && ank && kneeAngleShown(f, opts.window, P)) drawArc(ctx, knee, hip, ank, 24 * s, AMBER, `${Math.round(angleAt(hip, knee, ank))}°`, s);
+    if (hip && knee && ank && kneeAngleShown(f, opts.window, P)) {
+      const kv = measured("front_knee") ?? (kp.angles ? null : angleAt(hip, knee, ank));
+      if (kv != null) drawArc(ctx, knee, hip, ank, 24 * s, AMBER, `${Math.round(kv)}°`, s);
+    }
     const lh = P("left_hip"), rh = P("right_hip"), ls = P("left_shoulder"), rs = P("right_shoulder");
     if (lh && rh && ls && rs) {
       const mh: [number, number] = [(lh[0] + rh[0]) / 2, (lh[1] + rh[1]) / 2], ms: [number, number] = [(ls[0] + rs[0]) / 2, (ls[1] + rs[1]) / 2];
@@ -142,7 +156,8 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, kp: KeypointsRespons
       ctx.setLineDash([4 * s, 5 * s]); ctx.strokeStyle = BLUE; ctx.lineWidth = 1.5 * s;
       ctx.beginPath(); ctx.moveTo(mh[0], mh[1]); ctx.lineTo(up[0], up[1]); ctx.stroke(); ctx.setLineDash([]);
       ctx.lineWidth = 2.5 * s; ctx.beginPath(); ctx.moveTo(mh[0], mh[1]); ctx.lineTo(ms[0], ms[1]); ctx.stroke();
-      drawArc(ctx, mh, up, ms, 32 * s, BLUE, `${Math.round(angleAt(up, mh, ms))}°`, s);
+      const tv = measured("trunk");
+      drawArc(ctx, mh, up, ms, 32 * s, BLUE, `${Math.round(tv != null ? Math.abs(tv) : angleAt(up, mh, ms))}°`, s);
     }
   }
   if (opts.pulse) {
@@ -188,6 +203,19 @@ export function VideoPlayer({ result, keypoints, mediaQ, seek, defaultAngles = f
   const frameRef = useRef(0);
   const lastUi = useRef(0);
   const pulseRef = useRef<{ joint: string; start: number } | null>(null);
+  // the video's address is fixed once the first signed link arrives: a later refresh of the link must not reload the
+  // video mid-viewing (it only replaces the address after a load error, e.g. an expired link)
+  const [srcState, setSrcState] = useState<{ url: string; version: string } | null>(null);
+  const version = `${result.id}|${result.recomputed_at ?? ""}`;  // a corrected video gets a new address
+  useEffect(() => {
+    if (!mediaQ) return;
+    const next = videoUrl(result.id, mediaQ, true, result.recomputed_at);
+    if (!srcState || srcState.version !== version || (loadErr && next !== srcState.url)) {
+      setSrcState({ url: next, version });
+      setLoadErr(false);
+    }
+  }, [mediaQ, srcState, loadErr, version, result.id, result.recomputed_at]);
+  const src = srcState && srcState.version === version ? srcState.url : null;
   const optsRef = useRef({ skeleton, angles });
   optsRef.current = { skeleton, angles };
   useEffect(() => setAngles(defaultAngles), [defaultAngles]);
@@ -206,12 +234,13 @@ export function VideoPlayer({ result, keypoints, mediaQ, seek, defaultAngles = f
   const setCurrent = useCallback((f: number, forceUi: boolean) => {
     frameRef.current = f;
     draw();
+    publishFrame(result.id, f, !!video.current && !video.current.paused);  // the 3D body follows this player
     const now = performance.now();
     if (forceUi || now - lastUi.current > 100) {
       lastUi.current = now;
       setFrame(f);
     }
-  }, [draw]);
+  }, [draw, result.id]);
 
   const goto = useCallback((f: number) => {
     const el = video.current;
@@ -240,13 +269,16 @@ export function VideoPlayer({ result, keypoints, mediaQ, seek, defaultAngles = f
     const onSettle = () => setCurrent(timeToFrame(el.currentTime, v), true);
     el.addEventListener("seeked", onSettle);
     el.addEventListener("pause", onSettle);
+    el.addEventListener("loadeddata", onSettle);
     return () => {
       cancelAnimationFrame(raf);
       if (el.cancelVideoFrameCallback) el.cancelVideoFrameCallback(vfc);
       el.removeEventListener("seeked", onSettle);
       el.removeEventListener("pause", onSettle);
+      el.removeEventListener("loadeddata", onSettle);
     };
-  }, [v, setCurrent]);
+    // src: the <video> element only exists once the signed link has arrived, so the frame sync must (re)attach then
+  }, [v, setCurrent, src]);
 
   useEffect(() => { draw(); }, [draw, skeleton, angles]);
 
@@ -289,8 +321,8 @@ export function VideoPlayer({ result, keypoints, mediaQ, seek, defaultAngles = f
   return (
     <div className="col" style={{ gap: 12 }} tabIndex={0} onKeyDown={onKey} aria-label="Delivery video player. Space plays or pauses, arrow keys step one frame, 1 2 3 jump to key moments.">
       <div style={{ position: "relative", aspectRatio: `${v.width} / ${v.height}`, width: `min(100%, calc(70vh * ${v.width} / ${v.height}))`, margin: "0 auto", background: "#000", borderRadius: 12, overflow: "hidden" }}>
-        {mediaQ && (
-          <video ref={video} src={videoUrl(result.id, mediaQ, true, result.recomputed_at)} playsInline muted preload="auto" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
+        {src && (
+          <video ref={video} src={src} playsInline muted preload="auto" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
             onError={() => setLoadErr(true)} onClick={toggle} style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }} aria-label={`Delivery video, frame ${frame} of ${last}`} />
         )}
         <canvas ref={canvas} width={keypoints?.width || v.width} height={keypoints?.height || v.height} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }} aria-hidden="true" />

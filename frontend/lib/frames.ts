@@ -25,3 +25,15 @@ export function timeToFrame(t: number, v: VideoInfo): number {
 export function isSlowmo(f: number, v: VideoInfo): boolean {
   return f >= v.slowmo.start_frame && f <= v.slowmo.end_frame;
 }
+
+/** Continuous inverse of frameToTime (a fractional source frame), for smooth 3D playback driven by the video clock. */
+export function timeToFrameExact(t: number, v: VideoInfo): number {
+  const { start_frame: s0, end_frame: s1, factor: k } = v.slowmo;
+  const u = t * v.fps;
+  const slowLen = (s1 - s0 + 1) * k;
+  let f: number;
+  if (u < s0) f = u - 0.5;
+  else if (u < s0 + slowLen) f = s0 + (u - s0) / k - 0.5;
+  else f = s1 + 1 + (u - s0 - slowLen) - 0.5;
+  return Math.max(0, Math.min(v.frame_count - 1, f));
+}

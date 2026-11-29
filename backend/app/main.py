@@ -14,6 +14,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.api.sessions_routes import router as sessions_router
+from app.api.training_routes import router as training_router
+from app.api.social_routes import public as social_public, router as social_router
+from app.api.ask_routes import router as ask_router
 from app.api.routes import public, router, set_runtime_info
 from app.core import jobs
 from app.core.config import api_tokens, settings
@@ -51,8 +55,11 @@ def _startup() -> None:
         log.info("Pose engine: %s on %s; video encoder: %s", engine, device, video_encoder())
     except BowlIQError as exc:
         log.error("%s %s", exc.message, exc.fix)
-    if not settings.gemini_api_key:
-        log.info("GEMINI_API_KEY not set: reports will use the deterministic template.")
+    from app.core import llm
+    if not llm.available():
+        log.info("No GROQ_API_KEY / GEMINI_API_KEY: reports use the deterministic template and Ask is off.")
+    else:
+        log.info("Language model for Ask and report text: %s", llm.name())
     if not settings.api_tokens_raw:
         token = next(iter(api_tokens()))
         log.warning("Sign in to BowlIQ with this access token (also saved in storage/.api_token): %s", token)
@@ -71,6 +78,11 @@ app = FastAPI(title="BowlIQ API", version="2.0.0", lifespan=lifespan, docs_url="
               openapi_url="/api/v1/openapi.json", redoc_url=None)
 app.include_router(public)
 app.include_router(router)
+app.include_router(sessions_router)
+app.include_router(training_router)
+app.include_router(social_router)
+app.include_router(social_public)
+app.include_router(ask_router)
 
 
 class AccessLogMiddleware:
@@ -104,7 +116,7 @@ class AccessLogMiddleware:
 
 # Order (outermost first): Guard → TrustedHost → BodySizeLimit → AccessLog → CORS → app
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False,
-                   allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    allow_headers=["Authorization", "Content-Type", "Range", "X-BowlIQ-Client", "X-Request-Id"],
                    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id"])
 app.add_middleware(AccessLogMiddleware)

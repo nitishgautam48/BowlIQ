@@ -12,6 +12,8 @@ from typing import Literal, Optional
 from urllib.parse import urlencode
 
 import anyio
+import numpy as np
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlmodel import func, select
@@ -369,7 +371,7 @@ def get_video(analysis_id: str, request: Request, clean: bool = False, view: Lit
 
 @router.get("/analysis/{analysis_id}/keypoints", response_model=KeypointsResponse)
 def get_keypoints(analysis_id: str, view: Literal["side", "front"] = "side",
-                  owner: str = Depends(require_user)) -> Response:
+                  owner: str = Depends(media_user)) -> Response:
     _read_limit(owner)
     load_result(analysis_id, owner)
     files = AnalysisFiles(analysis_id)
@@ -561,6 +563,103 @@ def get_debug(analysis_id: str, name: str, owner: str = Depends(media_user)) -> 
     if name.endswith(".mp4"):  # FileResponse answers Range requests, so the video can be scrubbed
         return FileResponse(p, media_type=DEBUG_NAMES[name], headers={"Cache-Control": "private, no-store"})
     return Response(p.read_bytes(), media_type=DEBUG_NAMES[name], headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/analysis/{analysis_id}/body3d.glb")
+def get_body3d_glb(analysis_id: str, owner: str = Depends(media_user)) -> Response:
+    """The delivery's animated 3D body (binary glTF; skinned mesh, metres, y up, pitch frame)."""
+    _read_limit(owner)
+    load_result(analysis_id, owner)
+    p = AnalysisFiles(analysis_id).dir / "body3d.glb"
+    if not p.exists():
+        raise BowlIQError("NOT_FOUND", "There's no 3D body for this delivery.",
+                          "Recompute it (3D needs PyTorch, see the README).", 404)
+    return FileResponse(p, media_type="model/gltf-binary", headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/analysis/{analysis_id}/body3d.json")
+def get_body3d_json(analysis_id: str, owner: str = Depends(media_user)) -> Response:
+    """Per-frame 3D joints, angles, centre of mass, events and contacts of the 3D body."""
+    _read_limit(owner)
+    load_result(analysis_id, owner)
+    p = AnalysisFiles(analysis_id).dir / "body3d.json"
+    if not p.exists():
+        raise BowlIQError("NOT_FOUND", "There's no 3D body for this delivery.", "Recompute it.", 404)
+    return Response(p.read_bytes(), media_type="application/json", headers={"Cache-Control": "private, no-store"})
+
+
+class CalibrationIn(BaseModel):
+    """Two-camera calibration. method "pitch": clicked pitch landmarks per view {name: [x, y]} in the processed clips'
+    pixels (GET /calibration/landmarks lists the names). method "provided": cameras computed elsewhere (e.g.
+    scripts/calibrate_checkerboard.py): {"side": {K, dist, R, t, size}, "front": {...}} in the pitch frame."""
+    method: Literal["pitch", "provided"]
+    side: Optional[dict] = None
+    front: Optional[dict] = None
+
+
+def _clip_size(p: Path) -> tuple[int, int]:
+    import cv2
+    cap = cv2.VideoCapture(str(p))
+    try:
+        return int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    finally:
+        cap.release()
+
+
+@router.get("/calibration/landmarks")
+def calibration_landmarks(owner: str = Depends(require_user)) -> dict:
+    """Pitch landmarks for two-camera calibration: name → world position (metres; x = the bowler's left as they run
+    in, y up, z down the pitch from the bowler's popping crease)."""
+    from app.pipeline.body3d.twocam import PITCH_LANDMARKS
+    return {"landmarks": {k: list(v) for k, v in PITCH_LANDMARKS.items()},
+            "rules": "Mark at least 6 in each view, including at least one stump top."}
+
+
+@router.put("/analysis/{analysis_id}/calibration")
+def put_calibration(analysis_id: str, body: CalibrationIn, owner: str = Depends(require_user)) -> dict:
+    """Save the two-camera calibration; then POST /analysis/{id}/recompute to get the Measured 3D body."""
+    from app.pipeline.body3d import twocam
+    load_result(analysis_id, owner)
+    files = AnalysisFiles(analysis_id)
+    if not files.front_prep.exists():
+        raise BowlIQError("NO_SECOND_CLIP", "This delivery has no second clip.",
+                          "Measured 3D needs a side-on and a front-on (or behind) clip of the same delivery.", 400)
+    cams: dict = {}
+    for view, clip in (("side", files.side_prep), ("front", files.front_prep)):
+        d = getattr(body, view) or {}
+        try:
+            if body.method == "pitch":
+                cams[view] = twocam.calibrate_from_points({k: [float(x) for x in v][:2] for k, v in
+                                                           (d.get("points") or {}).items()}, _clip_size(clip))
+            else:
+                cams[view] = {"K": d["K"], "R": d["R"], "t": d["t"], "dist": d.get("dist") or [0] * 5,
+                              "size": d.get("size") or list(_clip_size(clip)), "method": d.get("method", "provided"),
+                              "reprojection_px": d.get("reprojection_px")}
+                np.asarray(cams[view]["K"], float).reshape(3, 3)
+                np.asarray(cams[view]["R"], float).reshape(3, 3)
+                np.asarray(cams[view]["t"], float).reshape(3)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise BowlIQError("INVALID_CALIBRATION", f"{view.title()} camera: {exc}",
+                              "Check the marked points (or the calibration file) and try again.", 400) from exc
+    out = {"method": body.method, "cameras": cams}
+    (files.dir / "calibration.json").write_text(json.dumps(out))
+    return {**out, "next": f"POST /api/v1/analysis/{analysis_id}/recompute to build the Measured 3D body."}
+
+
+@router.get("/analysis/{analysis_id}/calibration")
+def get_calibration(analysis_id: str, owner: str = Depends(require_user)) -> dict:
+    load_result(analysis_id, owner)
+    p = AnalysisFiles(analysis_id).dir / "calibration.json"
+    if not p.exists():
+        raise BowlIQError("NOT_FOUND", "This delivery isn't calibrated.", "PUT a calibration first.", 404)
+    return json.loads(p.read_text())
+
+
+@router.delete("/analysis/{analysis_id}/calibration")
+def delete_calibration(analysis_id: str, owner: str = Depends(require_user)) -> dict:
+    load_result(analysis_id, owner)
+    (AnalysisFiles(analysis_id).dir / "calibration.json").unlink(missing_ok=True)
+    return {"deleted": True}
 
 
 @router.get("/analysis/{analysis_id}/person/{cid}")
@@ -814,6 +913,7 @@ def health() -> HealthResponse:
     """Liveness + dependency status. No side effects and no filesystem paths."""
     from app.pipeline.pose import model_file_ok
 
+    from app.core import llm
     ff, model, dbok = ffmpeg_available(), model_file_ok(), db_ok()
     dev = _state["pose_device"]
     details = {
@@ -823,14 +923,16 @@ def health() -> HealthResponse:
         "pose_device": {"gpu": f"GPU ({_state['pose_engine']})", "cpu": f"CPU ({_state['pose_engine']})",
                         "unknown": "not probed yet"}[dev],
         "video_encoder": {"h264_nvenc": "NVIDIA NVENC (GPU)", "libx264": "libx264 (CPU)"}.get(_state["video_encoder"], "not probed yet"),
-        "gemini": "key set" if settings.gemini_api_key else "no key: reports use the built-in template",
+        "gemini": (f"Ask and report text: {llm.name()}"
+                   if (settings.gemini_api_key or settings.groq_api_key)
+                   else "no GROQ_API_KEY or GEMINI_API_KEY: reports use the built-in template, Ask is off"),
         "gemini_video": ("on: each clip is checked by Gemini first (sent to Google)" if settings.gemini_video and
                          settings.gemini_api_key else "off" if not settings.gemini_video else
                          "switched on, but there is no GEMINI_API_KEY"),
     }
     return HealthResponse(ok=ff and model and dbok, ffmpeg=ff, model_file=model, database=dbok,
                           pose_device=dev, pose_engine=_state["pose_engine"], video_encoder=_state["video_encoder"],
-                          gemini_key=bool(settings.gemini_api_key),
+                          gemini_key=bool(settings.gemini_api_key or settings.groq_api_key),
                           gemini_video=bool(settings.gemini_video and settings.gemini_api_key), details=details)
 
 

@@ -11,7 +11,7 @@ export function ConfPip({ level, reason, label = true, tip = true }: { level: Co
   const on = { High: [1, 1, 1], Medium: [1, 1, 0.25], Low: [1, 0.25, 0.25] }[level];
   const color = CONF_COLOR[level];
   const body = (
-    <span className="row" style={{ gap: 6, color, display: "inline-flex", flexWrap: "nowrap" }} aria-label={`${level} confidence. ${reason || ""}`}>
+    <span className="row" role="img" style={{ gap: 6, color, display: "inline-flex", flexWrap: "nowrap" }} aria-label={`${level} confidence. ${reason || ""}`}>
       <span style={{ display: "inline-flex", gap: 2, alignItems: "flex-end" }}>
         {on.map((o, i) => (
           <span key={i} style={{ width: 4, height: 6 + i * 3, borderRadius: 1, background: "currentColor", opacity: o }} />

@@ -156,13 +156,45 @@ MARKABLE = {"EVENTS_NOT_FOUND", "WRONG_CAMERA_ANGLE", "SLOW_MOTION_CLIP"}
 MARK_KEEP_H = 24
 
 
-def run_job(job_id: str) -> None:
-    from app.pipeline.orchestrator import run_analysis  # heavy imports (mediapipe) only in the worker
+def run_session_kind(job_id: str, job: Job, params: dict) -> None:
+    """Session jobs (app/sessions/service.py): segmentation + per-delivery analyses, or re-analysis after edits.
+    Each delivery records its own failure; the job fails only if the session as a whole can't be processed."""
+    from app.sessions import service
 
+    fn = service.run_session_job if params["kind"] == "session" else service.run_redo_job
+    update_job(job_id, status="processing", stage="Starting", progress=0)
+    try:
+        fn(job_id, job.owner_id, params, lambda st, p: progress(job_id, st, p))
+        update_job(job_id, status="done", stage="Done", progress=100, lease_until=None)
+        count_job("done")
+    except BowlIQError as exc:
+        count_job(f"failed_{exc.code}")
+        update_job(job_id, status="failed", error_code=exc.code, error_message=exc.message, error_fix=exc.fix,
+                   lease_until=None)
+    except Exception:
+        count_job("failed_INTERNAL_ERROR")
+        err_id = uuid.uuid4().hex[:8]
+        log.error("Session job %s crashed (error %s):\n%s", job_id, err_id, traceback.format_exc())
+        update_job(job_id, status="failed", error_code="INTERNAL_ERROR",
+                   error_message=f"Something went wrong while processing this session (error {err_id}).",
+                   error_fix="Try again. If it keeps happening, report this error id with the backend log.",
+                   lease_until=None)
+    finally:
+        with _lock:
+            _last_progress.pop(job_id, None)
+            _stage_start.pop(job_id, None)
+
+
+def run_job(job_id: str) -> None:
     job = get_job(job_id)
     if job is None:
         return
     params = json.loads(job.params_json)
+    if params.get("kind") in ("session", "session_redo"):
+        run_session_kind(job_id, job, params)
+        return
+    from app.pipeline.orchestrator import run_analysis  # heavy imports (mediapipe) only in the worker
+
     update_job(job_id, status="processing", stage="Checking quality", progress=0)
     try:
         hist = history(job.owner_id, params.get("bowler_name") or "Me", job_id)

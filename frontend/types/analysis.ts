@@ -180,7 +180,7 @@ export interface Report {
   headline_sub: string;
   strengths_text: string;
   limits_note: string;
-  generated_by: "gemini" | "template";
+  generated_by: "gemini" | "groq" | "template";
 }
 
 /** How the front-on clip lines up with the side-on clip: front_time = side_time + offset_s. */
@@ -299,6 +299,12 @@ export interface KeypointsResponse {
   height: number;
   joints: string[];
   frames: [number, number, number][][];
+  /** The front leg as the analysis decided it from the feet (not the pose model's left/right labels). */
+  front_leg?: "left" | "right";
+  /** "second": the clip was filmed front-on or from behind (the overlay draws that view's angles). */
+  view?: "side" | "second";
+  /** Measured angles per frame (degrees; null where not measurable), the same numbers the annotated video shows. */
+  angles?: { front_knee: (number | null)[]; trunk: (number | null)[] };
 }
 
 export interface DeliverySummary {

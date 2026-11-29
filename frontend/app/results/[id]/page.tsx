@@ -11,10 +11,15 @@ import { LinkedPlayback } from "@/components/LinkedPlayback";
 import { VideoPlayer, type SeekRequest } from "@/components/VideoPlayer";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Diagnostics } from "@/components/Diagnostics";
+import { Body3DPanel } from "@/components/body3d/Body3DPanel";
 import { deleteAnalysis, getAnalysis, getKeypoints, pdfUrl, reanalyze, sendFeedback, toApiError, videoUrl, type ApiError } from "@/lib/api";
 import { useMediaLinks } from "@/lib/useMediaLinks";
-import { VIEW_LABEL, fmtDate, fmtVal, isSecondClip } from "@/lib/format";
+import { STATUS_TEXT, VIEW_LABEL, fmtDate, fmtVal, isSecondClip } from "@/lib/format";
 import { useSettings } from "@/lib/settings";
+import { useAskPage } from "@/lib/askContext";
+import { Annotate } from "@/components/delivery/Annotate";
+import { ActionCardButton } from "@/components/delivery/ActionCard";
+import { ShareDialog } from "@/components/product/ShareDialog";
 import type { AnalysisResult, KeypointsResponse, Metric } from "@/types/analysis";
 
 export default function Results() {
@@ -34,6 +39,20 @@ export default function Results() {
   const [deleting, setDeleting] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const mediaQ = useMediaLinks(id);
+  const [share, setShare] = useState(false);
+  const [fromSession, setFromSession] = useState<string | null>(null);
+  useAskPage({ analysis_id: id });
+  useEffect(() => { setFromSession(new URLSearchParams(window.location.search).get("session")); }, []);
+  useEffect(() => {  // delivery-view shortcuts: s = share, m = all metrics
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.metaKey || e.ctrlKey || e.altKey || t.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
+      if (e.key === "s") setShare(true);
+      if (e.key === "m") setMetricsOv((v) => !(v ?? false));
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
   const playerRef = useRef<HTMLDivElement>(null);
   useEffect(() => setView(settings.view), [settings.view]);
 
@@ -98,6 +117,7 @@ export default function Results() {
         {(["bowler", "coach"] as const).map((v) => <button key={v} aria-pressed={view === v} onClick={() => setView(v)}>{v === "bowler" ? "Bowler" : "Coach"}</button>)}
       </div>}>
       <div className="col" style={{ gap: 16 }}>
+        {fromSession && <p className="xs mu"><Link href={`/sessions/${fromSession}`}>← Back to the session report</Link></p>}
         <div className="spread">
           <div>
             <div className="small mu">{res.bowler_name} · {fmtDate(res.created_at, true)} · {res.bowling_arm}-arm · {res.has_front ? "side-on + front-on" : "side-on"}</div>
@@ -105,6 +125,8 @@ export default function Results() {
           <div className="row" style={{ gap: 8 }}>
             <a className="btn sm" href={mediaQ ? pdfUrl(res.id, mediaQ) : undefined} aria-disabled={!mediaQ} target="_blank" rel="noreferrer"><Icon name="dl" size={16} /> Download report</a>
             <a className="btn sm" href={mediaQ ? videoUrl(res.id, mediaQ) : undefined} aria-disabled={!mediaQ} download={`bowliq_${res.id}.mp4`}><Icon name="film" size={16} /> Annotated video</a>
+            <button className="btn sm" onClick={() => setShare(true)}><Icon name="share" size={16} /> Share</button>
+            <ActionCardButton res={res} q={mediaQ} />
             <Link className="btn sm" href={`/compare?a=${res.id}`}><Icon name="cols" size={16} /> Compare</Link>
             <button className="btn sm danger" onClick={() => setConfirmDel(true)} disabled={deleting}><Icon name="trash" size={16} /> {deleting ? "Deleting…" : "Delete"}</button>
           </div>
@@ -199,7 +221,7 @@ export default function Results() {
                 return (
                   <button key={k} className="spread" onClick={() => show(e.frame, null)} style={{ width: "100%", background: "none", border: 0, padding: "6px 0", flexWrap: "nowrap" }}>
                     <span className="small">{k === "bfc" ? "Back foot contact" : k === "ffc" ? "Front foot contact" : "Release"}</span>
-                    <span className="row" style={{ gap: 8, flexWrap: "nowrap" }}><span className="mono small">F {e.frame} · {e.time_s.toFixed(3)} s</span><ConfPip level={e.confidence} reason={e.confidence_reason} label={false} /></span>
+                    <span className="row" style={{ gap: 8, flexWrap: "nowrap" }}><span className="mono small">F {e.frame} · {e.time_s.toFixed(3)} s</span><ConfPip level={e.confidence} reason={e.confidence_reason} label={false} tip={false} /></span>
                   </button>
                 );
               })}
@@ -209,6 +231,27 @@ export default function Results() {
         </div>
 
         {res.front_video && <div ref={linkedRef}><LinkedPlayback result={res} mediaQ={mediaQ} seek={linkSeek} /></div>}
+
+        <Body3DPanel result={res} mediaQ={mediaQ} defaultOpen />
+
+        <section className="col" style={{ gap: 10 }} aria-label="Metric cards">
+          <div className="spread"><h2 style={{ fontSize: 20 }}>Key numbers</h2><span className="xs mu">Tap a card for how it was measured</span></div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(180px,1fr))", gap: 10 }}>
+            {res.metrics.filter((m) => m.value != null && m.status !== "not_measured").slice(0, 8).map((m) => (
+              <button key={m.key} className="card col" onClick={() => setMeasure(m)} style={{ gap: 4, textAlign: "left", padding: 14, color: "var(--tx)" }}
+                aria-label={`${m.name} ${fmtVal(m.value, m.unit)}: how we measured this`}>
+                <span className="xs mu">{m.name}</span>
+                <span className="mono" style={{ fontSize: 22, fontWeight: 600 }}>{fmtVal(m.value, m.unit)}</span>
+                <span className="row xs" style={{ gap: 6 }}><ConfPip level={m.confidence} reason={m.confidence_reason} label={false} tip={false} />
+                  <span className={m.status === "in_range" ? "g" : m.status === "outside" ? "a" : "mu"}>{STATUS_TEXT[m.status]}</span></span>
+                <span className="xs" style={{ color: "var(--gtx)" }}><Icon name="ruler" size={12} /> How we measured this</span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <Annotate aid={res.id} q={mediaQ} frames={res.video.frame_count} aspect={res.video.width / Math.max(1, res.video.height)}
+          marks={[{ label: "Back foot", frame: res.events.bfc.frame }, { label: "Front foot", frame: res.events.ffc.frame }, { label: "Release", frame: res.events.release.frame }]} />
 
         <section className="card" style={{ padding: 0 }}>
           <button onClick={() => setMetricsOv(!metricsOpen)} aria-expanded={metricsOpen}
@@ -225,10 +268,11 @@ export default function Results() {
         <div className="card tight">
           <div className="label" style={{ marginBottom: 6 }}>Limits of this report</div>
           <p className="small mu">{res.report.limits_note}</p>
-          <p className="xs fa" style={{ marginTop: 6 }}>Report text: {res.report.generated_by === "gemini" ? "written by Gemini from the measured numbers only (validated)" : "built-in template"}.</p>
+          <p className="xs fa" style={{ marginTop: 6 }}>Report text: {res.report.generated_by === "template" ? "built-in template" : `written by ${res.report.generated_by === "groq" ? "Groq" : "Gemini"} from the measured numbers only (validated)`}.</p>
         </div>
       </div>
       {measure && <MeasureDialog result={res} metric={measure} mediaQ={mediaQ} onClose={() => setMeasure(null)} onJump={show} />}
+      {share && <ShareDialog kind="delivery" id={res.id} onClose={() => setShare(false)} />}
       {confirmDel && <ConfirmDialog title="Delete this delivery?" danger confirmLabel="Delete"
         body={`This removes the delivery from ${res.bowler_name}'s profile, including its video and report files. This can't be undone.`}
         onConfirm={remove} onCancel={() => setConfirmDel(false)} />}

@@ -8,6 +8,8 @@ sys.path.insert(0, str(ROOT))
 # isolate test storage, fixed test credentials, never call Gemini from tests
 os.environ["BOWLIQ_STORAGE_DIR"] = tempfile.mkdtemp(prefix="bowliq_test_")
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["GROQ_API_KEY"] = ""  # never call Groq from tests either
+os.environ["BOWLIQ_LLM_PROVIDER"] = "auto"
 os.environ["BOWLIQ_API_TOKENS"] = "tester:test-token-0123456789abcdef,other:other-token-0123456789abcdef"
 os.environ["BOWLIQ_RATE_ANALYZE_PER_MIN"] = "1000"
 os.environ["BOWLIQ_MAX_QUEUED_JOBS"] = "50"

@@ -87,9 +87,12 @@ def _quality_dict(q: QualityReport) -> dict:
     return d
 
 
-def _keypoints_json(kin: Kinematics, video_fps: Optional[float] = None) -> dict:
+def _keypoints_json(kin: Kinematics, video_fps: Optional[float] = None, overlay=None) -> dict:
     """video_fps: the frame rate of the served video. With slow motion the kinematics run at real time (fps × factor),
-    but the skeleton must be drawn on the video's own frames, so the playback rate is what the browser needs."""
+    but the skeleton must be drawn on the video's own frames, so the playback rate is what the browser needs.
+    overlay: the OverlayData the annotated video is drawn from. Its front leg (decided from the feet, not the pose
+    model's left/right labels) and its measured knee / trunk angle per frame go to the browser too, so the live overlay
+    shows the same leg and the same numbers as the annotated video and the metrics."""
     w, h = kin.width, kin.height
     out_frames = []
     for f in range(kin.n):
@@ -101,7 +104,16 @@ def _keypoints_json(kin: Kinematics, video_fps: Optional[float] = None) -> dict:
             else:
                 row.append([0.0, 0.0, 0.0])
         out_frames.append(row)
-    return {"fps": video_fps or kin.fps, "width": w, "height": h, "joints": ALL_JOINTS, "frames": out_frames}
+    out = {"fps": video_fps or kin.fps, "width": w, "height": h, "joints": ALL_JOINTS, "frames": out_frames}
+    if overlay is not None:
+        def series(a) -> list:
+            return [round(float(v), 1) if np.isfinite(v) else None for v in np.asarray(a, float)]
+        out["front_leg"] = overlay.front or ("left" if overlay.arm == "right" else "right")
+        # "second": filmed front-on / from behind → the overlay draws the angles that view can show (side bend,
+        # bowling arm from vertical, hip–shoulder separation) instead of side-on knee and trunk angles
+        out["view"] = overlay.view
+        out["angles"] = {"front_knee": series(overlay.knee_deg), "trunk": series(overlay.trunk_deg)}
+    return out
 
 
 def _front_body_height(kin: Kinematics) -> np.ndarray:
@@ -674,6 +686,7 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
     ov = _overrides(params)
     height_cm = ov.get("height_cm", params.get("bowler_height_cm"))
     warnings: list[str] = []
+    ctx_extra: dict = {}  # e.g. "measured_body": a two-camera triangulated body (body3d.twocam)
     if st.swapped:
         warnings.append("The first clip looks filmed from in front of or behind the bowler and the second from the "
                         "side, so they were swapped: the second clip is used as the main view.")
@@ -940,6 +953,22 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
                   lambda: _no_second(st))
     if front["events"] is not None:
         events = front["events"]
+    calib_path = files.dir / "calibration.json"
+    if front.get("kin") is not None and front.get("sync") is not None and front["sync"].method in ("audio", "motion") \
+            and calib_path.exists():
+        def measured():  # two synced, calibrated clips: triangulated "Measured 3D" body (body3d.twocam)
+            from app.pipeline.body3d import run as B3run
+            from app.pipeline.body3d import twocam
+            calib = json.loads(calib_path.read_text())
+            fk = front["kin"]
+            sv = np.where(kin.valid, kin.vis, 0.0)
+            fv = np.where(fk.valid, fk.vis, 0.0)
+            raw = twocam.measured_body(kin.img_xy, sv, fk.img_xy, fv, kin.fps, fk.fps, front["sync"].offset_s, calib,
+                                       B3run.window(kin, events))
+            ctx_extra["measured_body"] = raw
+            ctx_extra["opensim_ik"] = twocam.opensim_ik(raw.rig.meta["coco_world"], kin.fps, (height_cm or 178) / 100.0)
+            return True
+        S.run("measured 3D (two cameras)", measured, False)
     if front["fail"] and front["fail"] not in warnings and front["q"] is None and st.has_front_input:
         warnings.append(front["fail"])
 
@@ -1007,15 +1036,53 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
     from app.pipeline import lift3d
     angle_report: dict = {}
     pose3d: dict = {}
+    lifted_xyz: list = []
     if lift3d.available():
         def lifted():
             L = lift3d.lift(kin)
             if L is None:
                 return meas, {}
+            lifted_xyz.append(L.xyz)
             with contextlib.suppress(Exception):  # the viewer's copy is a help, never a reason to lose the 3D angles
                 pose3d.update(lift3d.export(L, kin, events))
             return lift3d.apply_sources(meas, lift3d.angles(L, kin, events), events, main_view)
         meas, angle_report = S.run("3D lifting", lifted, lambda: (meas, {}))
+    # 3D body (app/pipeline/body3d): GVHMR SMPL-X body when set up, else the rigged lifted skeleton; GLB + JSON for the
+    # viewer. With a body model (not the lifted skeleton) the angles come from it by default, 2D kept for comparison.
+    body: dict = {}
+    def gvhmr_ready() -> bool:
+        from app.pipeline.body3d.estimators import GVHMREstimator
+        return str(P.body3d.estimator) in ("gvhmr", "auto") and GVHMREstimator().available()[0]
+    if str(P.body3d.estimator) == "gvhmr" and not lifted_xyz and not gvhmr_ready():
+        from app.pipeline.body3d.estimators import GVHMREstimator
+        warnings.append(f"3D body: GVHMR was selected but isn't usable. {GVHMREstimator().available()[1]} — see README "
+                        "→ '3D body'.")
+    if str(P.body3d.estimator) != "off" and (lifted_xyz or "measured_body" in ctx_extra or gvhmr_ready()):
+        def body3d_stage():
+            from app.pipeline.body3d import run as B
+            res = B.run(files.dir, kin, events, files.side_prep, lifted_xyz[0] if lifted_xyz else None,
+                        height_cm / 100.0 if height_cm else None, raw_override=ctx_extra.get("measured_body"),
+                        camera_view=main_view)
+            body.update({"kind": res.kind, "label": res.label, "measured": res.measured, "notes": res.notes,
+                         "files": res.files, "window": list(res.window)})
+            if res.measured:
+                raw = ctx_extra["measured_body"]
+                body["triangulation"] = raw.rig.meta.get("triangulation")
+                body["reprojection_px"] = raw.rig.meta.get("reprojection_px")
+                ik = ctx_extra.get("opensim_ik")
+                body["opensim_ik"] = ({k: v for k, v in ik.items() if k == "time" or k.endswith(("_l", "_r"))
+                                       or k.startswith(("pelvis", "lumbar"))} if ik else None)
+                if not ik:
+                    body["notes"] = [*res.notes, "OpenSim IK skipped (pip install -r requirements-twocam.txt)."]
+            return res
+        res = S.run("3D body", body3d_stage, None)
+        if res is not None and res.kind != "lifted" and res.cam_xyz is not None and str(P.body3d.angle_source) == "3d":
+            from app.pipeline.lift3d import Lifted
+            a3 = lift3d.angles(Lifted(res.cam_xyz, res.covered), kin, events)
+            origin = "two synced cameras, triangulated" if res.measured else "the 3D body model"
+            meas, angle_report = lift3d.apply_sources(meas, a3, events, main_view, label=res.label,
+                                                      force_rule="3d", origin=origin, measured=res.measured)
+        warnings.extend(body.get("notes", []))
     if estimated:  # every measurement hangs on the estimated key moments: say so and cap the confidence
         for mm in meas:
             if mm.measured:
@@ -1059,7 +1126,6 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
     on_stage("Writing report", 87)
 
     # ── outputs
-    files.keypoints.write_text(json.dumps(_keypoints_json(kin, prep.fps), separators=(",", ":")))
     ov_data = OverlayData.from_kinematics(kin, {"BFC": events.bfc.frame, "FFC": events.ffc.frame,
                                                 "release": events.release.frame})
     # the served videos (and the browser's time ↔ frame mapping) run at the clip's own frame rate, never at the
@@ -1067,6 +1133,7 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
     ov_data.fps = prep.fps
     if second_main:
         ov_data.view = "second"
+    files.keypoints.write_text(json.dumps(_keypoints_json(kin, prep.fps, ov_data), separators=(",", ":")))
     ov_data.save(files.overlay)
     s0, s1 = 0, max(0, kin.n - 1)
     if render:
@@ -1141,7 +1208,8 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
         "warnings": [w for w in dict.fromkeys(warnings) if w],
         "needs_review": bool(review),
         "review_reasons": list(dict.fromkeys(review)),
-        "context": {**ctx.to_dict(), "angle_sources": angle_report, "timings": getattr(st, "timings", {})},
+        "context": {**ctx.to_dict(), "angle_sources": angle_report, "timings": getattr(st, "timings", {}),
+                    "body3d": body or None},
         "stages": S.items,
         "overrides": ov,
         "can_recompute": files.cache.exists(),
@@ -1154,6 +1222,11 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
     if gem is not None:
         for g_issue in gem.issues[:3]:
             result["warnings"].append(f"Gemini noted: {g_issue}")
+    def trace():  # compact per-delivery record for the session analytics (app/analytics/trace.py)
+        from app.analytics.trace import TRACE_FILE, save_trace
+        save_trace(files.dir / TRACE_FILE, kin, events, scale, main_view, lifted_xyz[0] if lifted_xyz else None)
+        return True
+    S.run("analytics trace", trace, False)
     from app.pipeline.diagnostics import write_diagnostics
     result["diagnostics"] = bool(S.run("diagnostics", lambda: write_diagnostics(
         files.id, kin, events, ctx, key_frames, result, scale.body_height_px,
@@ -1203,6 +1276,12 @@ def _second_clip(files, st: Prepared, prep, kin, events, front_pose, front_prep,
     sync = decide(st.side_audio, st.front_audio, events.release.frame / prep.fps,
                   front_ev.release.frame / front_kin.fps if front_ev else None, prep.fps, front_release_raw,
                   motion=body_match, motion_best=motion_best)
+    if sync.method == "audio":  # sound sync, then refine to sub-frame with the body motion of both clips
+        from app.pipeline.body3d.twocam import refine_offset
+        refined, c = refine_offset(body_match, sync.offset_s, window_s=0.1, step_s=0.001)
+        if c is not None and c > 0.5 and abs(refined - sync.offset_s) < 0.1 - 1e-6:
+            sync.detail = f"{sync.detail} Refined by body motion: {(refined - sync.offset_s) * 1000:+.0f} ms."
+            sync.offset_s = refined
     if sync.method == "none":
         warnings.append(f"The two clips couldn't be lined up in time. {sync.detail}")
     main_events = None

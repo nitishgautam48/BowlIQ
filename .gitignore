@@ -20,3 +20,4 @@ backend/models/*.onnx
 *.avi
 backend/tests/clips/.cache/
 *.tsbuildinfo
+frontend/public/mediapipe/

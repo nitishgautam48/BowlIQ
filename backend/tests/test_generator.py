@@ -45,7 +45,8 @@ def test_cue_must_come_from_notes():
 
 
 def test_template_without_api_key():
-    assert G.settings.gemini_api_key == ""  # conftest blanks the key, so no network call happens
+    from app.core import llm
+    assert not llm.available()  # conftest blanks both keys, so no network call happens
     out = generate_report(payload(), 120.0, False)
     assert out["generated_by"] == "template"
     assert "front knee" in out["headline_insight"].lower()

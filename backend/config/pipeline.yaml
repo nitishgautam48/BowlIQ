@@ -301,3 +301,35 @@ angles:
     trunk_lateral_flexion_release: auto
     hip_shoulder_separation_bfc: auto
     shoulder_counter_rotation: auto
+
+body3d:
+  # 3D body for the viewer and the 3D angles (app/pipeline/body3d). estimator: auto | gvhmr | lifted | off
+  #   gvhmr  GVHMR SMPL-X body (needs the GVHMR repo + checkpoints + your SMPL-X file: README → 3D body)
+  #   lifted the 2D-anchored MotionBERT skeleton, rigged and dressed in a stylised body (always available)
+  #   auto   gvhmr when it is set up, else lifted
+  estimator: auto
+  gvhmr:
+    repo_dir: "~/GVHMR"          # the cloned GVHMR repository (with inputs/checkpoints/ filled in)
+    python: "python"             # GVHMR's own Python, e.g. C:\Users\you\miniconda3\envs\gvhmr\python.exe
+    static_cam: true             # tripod: skip camera-motion estimation (false: GVHMR's SimpleVO for a moving phone)
+    f_mm: null                   # full-frame focal length if known (phone 1x ≈ 24); null = GVHMR's estimate
+    timeout_s: 900
+  angle_source: "3d"             # with a body model (GVHMR / two cameras): angles from 3D ("3d"), or "config"
+                                 # (the per-metric angles.source rules, as for the lifted skeleton)
+  pad_s: 0.6                     # analysed window: BFC − 1 s − pad … release + 0.5 s + pad
+  default_height_m: 1.78         # scale when the bowler's height isn't known (stated in the result)
+  smoothing:                     # One-Euro filter on joint ROTATIONS (forward + backward, zero lag)
+    min_cutoff_hz: 3.0
+    beta: 0.3                    # cutoff rises with angular speed (rad/s) so the bowling arm isn't blunted
+    d_cutoff_hz: 1.0
+  limits:                        # anatomical limits on joint rotations (degrees)
+    default_max: 120
+    spine_max: 50
+    neck_max: 60
+    hinge_max: 160               # knee / elbow flexion
+    hinge_off_axis_max: 15       # knees and elbows can't bend sideways or twist more than this
+  foot_lock:
+    front_after_release_s: 0.15  # the front foot stays planted until a little after release
+    blend_frames: 3
+  max_glb_mb: 15
+  max_tilt_deg: 0                # level the run from the two contact feet (0 = off: perspective makes it unreliable)

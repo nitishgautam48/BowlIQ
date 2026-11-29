@@ -82,7 +82,10 @@ npm start
 |---|---|---|
 | `BOWLIQ_API_TOKENS` | empty | `owner:token` pairs (tokens ≥ 16 chars). Empty = one auto-generated token |
 | `GEMINI_API_KEY` | empty | Optional free key (https://aistudio.google.com/apikey). Empty = template report |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | A dated Gemini Flash model id |
+| `GROQ_API_KEY` | empty | Groq key for Ask and the report text (tried first when set; your question and stored numbers are sent to Groq) |
+| `GROQ_MODEL` | `auto` | `auto` picks from the models your key can use; or pin one |
+| `BOWLIQ_LLM_PROVIDER` | `auto` | `auto` = Groq then Gemini; `groq` / `gemini` = only that one |
+| `GEMINI_MODEL` | `auto` | `auto` picks the newest stable Flash model your key can use (so Google retiring a model doesn't break anything); or pin a name from Google AI Studio. A retired pinned name falls back to `auto` |
 | `BOWLIQ_CORS_ORIGINS` | `http://localhost:3000,…` | Frontend origins allowed to call the API |
 | `BOWLIQ_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Host names the API answers to (DNS-rebinding protection) |
 | `BOWLIQ_MAX_QUEUED_JOBS` | 5 | Per-user cap on waiting/running analyses |
@@ -217,6 +220,222 @@ Optional front-on clip from behind the stumps, recorded at the same time: **clap
 * **Install:** `pip install -r requirements-rtm.txt` (ONNX Runtime GPU) plus PyTorch (for MotionBERT). Without them,
   BowlIQ runs as before with MediaPipe and 2D angles.
 
+### Sessions (v5.0): one long video, every delivery, session analytics
+
+**Data model.**
+* A **profile** per account: name, height, bowling arm, bowling type, level and goal. Session analyses use it.
+* **Sessions**: date, type (nets / match), notes.
+* **Deliveries**: each one is an ordinary analysis, so `/analysis/{id}/…` (video, keypoints, 3D, metrics, events,
+  ball speed, PDF, recompute) works on it unchanged.
+
+**Automatic delivery segmentation** (`app/sessions/segment.py`). `POST /api/v1/sessions/{id}/upload` takes one
+video of up to 10 minutes (≤ 4 GB).
+1. A pose pass runs over a light copy of the video (15 fps, 720 px) for everyone in view.
+2. People are linked into tracks, and track pieces broken by motion blur are stitched back together.
+3. A **run-up** is sustained travel of more than 1.2 body heights per second for at least 0.6 s. Travel combines
+   motion across the picture with the change in body size, so it works from side-on, front-on or behind.
+4. The **release** is about 0.35 s after the **gather**: arms up, a wrist above the head for at least 2 of 3
+   frames, near the end of the run-up. Run-ups without a gather (walking back, a fielder) are ignored.
+5. The **follow-through** ends when travel drops back under 0.5 BH/s.
+6. Each delivery is cut from the original video, from release − 2.5 s to release + 1.5 s. That covers 1.5 s before
+   BFC → 1 s after release, plus the segmentation's timing error. It is then analysed with the full single-clip
+   pipeline, and progress is reported per delivery.
+* **Measured:** on five real side-on deliveries joined into one video, all 5 were found, with release errors of
+  0.02–0.13 s and no false detections (`tests/test_segment.py`, slow).
+* **Editing:** you can merge, split, delete or add a delivery by hand (if one was missed, give its release time).
+  Only the affected deliveries are re-analysed.
+
+**Analytics modules** (`app/analytics/`, each with tests in `tests/test_analytics.py`). They read a compact
+per-delivery trace (`trace.npz`: 2D keypoints, 3D pose, key moments, scale, leg roles), saved by every analysis.
+
+| Module | What it computes |
+|---|---|
+| `kinematic_sequence.py` | Angular velocity of pelvis rotation, trunk flexion, shoulder-line rotation and the bowling arm. Peak times relative to FFC, peak order, and a sequencing score: share of segment pairs peaking proximal → distal, 0–100. The pelvis and shoulder rotations need 3D; without it only trunk and arm are timed, at Low confidence. |
+| `com.py` | Centre of mass from de Leva (1996) segment masses. Forward and vertical COM velocity at BFC, FFC and release; braking ratio = share of forward COM speed lost between FFC and release. In m/s with a height, otherwise body heights/s. |
+| `action_type.py` | Shoulder and hip alignment at BFC, hip–shoulder separation and shoulder counter-rotation → side-on (< 30°), semi-open, front-on (> 60°) or mixed (SCR or separation ≥ 30°), after Portus et al. (2004). From 3D; without it, the shoulder alignment is estimated from 2D foreshortening at Low confidence, and mixed actions can't be detected. |
+| `phases.py` | Durations of the run-up (last 5 strides, from foot contacts), gather, delivery stride, front-foot contact and follow-through. |
+| `consistency.py` | Per-metric mean, SD and CV; release-point scatter with a 95 % ellipse. Action repeatability: mean DTW distance between pelvis-relative joint trajectories (3D if every ball has it), normalised to body height and resampled to 50 Hz. Anomalies: > 2 SD from the other balls on ≥ 3 metrics. A 0–100 consistency score. |
+| `fatigue.py` | Linear trend of every metric and ball speed against ball number. Flagged when p < 0.05 and the change from first to last ball is ≥ 0.5 SD. |
+| `workload.py` | Balls per session, weekly totals, acute:chronic ratio (this week vs the 4-week mean; flagged > 1.5 or < 0.8) and the 4-week trend. |
+| `pace_model.py` | Active from 100 deliveries with a speed across ≥ 3 sessions. Ridge regression with leave-one-session-out CV first, then XGBoost + SHAP (optional, `pip install -r requirements-analytics.txt`). Reports only relationships with the same sign in ≥ 90 % of the held-out sessions, ≥ 0.25 km/h per SD, and LOSO R² > 0. |
+
+**Session summary** (`GET /sessions/{id}/summary`):
+* median of every metric ± IQR;
+* best ball (fastest, or fewest metrics off target);
+* consistency, fatigue flags, kinematic-sequence summary, typical action type, phases and COM;
+* the **top 3 fixes**, judged on the session medians with the usual rules, each with how many balls had it;
+* strengths: on target in ≥ 75 % of balls.
+
+**Endpoints** (all under `/api/v1`; every existing endpoint is unchanged):
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET / PUT | `/profile` | `{ name, height_cm, bowling_arm, bowling_type, level, goal }` |
+| POST / GET | `/sessions` | create `{ date?, type: nets\|match, notes? }` / list (with delivery counts) |
+| GET / PATCH / DELETE | `/sessions/{id}` | one session / edit date, type, notes / delete with its deliveries |
+| POST | `/sessions/{id}/upload` | multipart `video` (MP4/MOV, ≤ 10 min) → `{ job_id }`: segmentation + every delivery analysed |
+| GET | `/sessions/{id}/progress` | session status, job stage, and every delivery's status / progress / stage / span / error |
+| GET | `/sessions/{id}/deliveries`, `/sessions/{id}/deliveries/{did}` | deliveries with analytics; one delivery with its full analysis result |
+| POST | `/sessions/{id}/deliveries/merge` | `{ delivery_ids: [...] }` neighbouring deliveries → one (re-analysed) |
+| POST | `/sessions/{id}/deliveries/{did}/split` | `{ at_s }` → two deliveries (re-analysed) |
+| POST | `/sessions/{id}/deliveries` | `{ release_s }` add a missed delivery |
+| DELETE | `/sessions/{id}/deliveries/{did}` | remove a delivery (and its analysis) |
+| GET | `/sessions/{id}/summary` | the session summary above |
+| GET | `/workload?weeks=12` | per-session balls, weekly totals, ACWR, 4-week trend, flags |
+| GET | `/trends/{metric}?weeks=26` | every delivery's value, per-session median ± IQR, linear trend across sessions (`ball_speed` works too) |
+| GET | `/pace-model` | the pace model (or why it isn't active yet) |
+
+* The session video is kept (in `storage/sessions/{id}/`) so deliveries can be re-cut after an edit. Deleting the
+  session removes it.
+* **Speed:** segmentation runs MediaPipe on the CPU, about 1 s of compute per second of video on this test machine,
+  then each delivery takes the usual single-clip time (RTMPose and MotionBERT on the RTX 4060). A 10-minute session
+  with 30 balls is roughly 10 minutes of segmentation plus 30 × the per-clip time.
+
+### 3D body (v6.0): reconstruction, Measured 3D and the viewer
+
+**Reconstruction** (`backend/app/pipeline/body3d/`). One `Body3DEstimator` interface, chosen in
+`config/pipeline.yaml → body3d.estimator`:
+* **`gvhmr`**: GVHMR (SIGGRAPH Asia 2024), an SMPL-X body (pose and shape) per frame with a gravity-aligned global
+  trajectory. It runs in its own Python environment as a subprocess, fed **BowlIQ's bowler bounding boxes and 2D
+  keypoints**, so it can't lock onto another person.
+* **`lifted`**: the 2D-anchored MotionBERT skeleton, rigged and dressed in a stylised body. Always available with
+  PyTorch.
+* **`auto`** (default): GVHMR when it's set up, otherwise lifted.
+
+Every body then goes through the same post-processing:
+* one constant shape per bowler (median betas);
+* anatomical joint limits (knees and elbows are hinges);
+* One-Euro smoothing on joint **rotations** (quaternions, zero-lag), never on positions;
+* the planted foot locked from BFC to FFC (back) and from FFC to just after release (front), so no foot skating;
+* the run turned along the pitch, with the front foot landing just behind the popping crease;
+* scale from your height (profile or upload).
+
+Exports per delivery (`/analysis/{id}/body3d.glb` and `/body3d.json`):
+* **GLB**: an animated, skinned body over the analysed window. About 240 KB for the stylised body; an SMPL-X body is
+  about 1.5 MB. Both are capped at 15 MB and pass the Khronos glTF validator with 0 errors.
+* **JSON**: per-frame 3D joints, angle series, centre of mass and its velocity, events, foot contacts and scale.
+
+**3D body: model files.** Register (free for research and non-commercial use) and save them exactly here:
+
+| File | Where it goes | From |
+|---|---|---|
+| `SMPLX_NEUTRAL.npz` | `backend/models/body_models/smplx/SMPLX_NEUTRAL.npz` **and** `<GVHMR>/inputs/checkpoints/body_models/smplx/SMPLX_NEUTRAL.npz` | https://smpl-x.is.tue.mpg.de → Download → SMPL-X v1.1 (NPZ+PKL) |
+| `SMPL_NEUTRAL.pkl` | `<GVHMR>/inputs/checkpoints/body_models/smpl/SMPL_NEUTRAL.pkl` (optional: `backend/models/body_models/smpl/`) | https://smpl.is.tue.mpg.de → SMPL for Python v1.1.0 (rename `basicmodel_neutral_lbs_10_207_0_v1.1.0.pkl`) |
+| GVHMR checkpoints | `<GVHMR>/inputs/checkpoints/{gvhmr,hmr2,vitpose,yolo}/` | the Google Drive link in GVHMR's `docs/INSTALL.md` |
+
+* If anything is missing, the analysis says exactly which file and where it goes, and keeps the skeleton-based body.
+  The same message appears in the diagnostics.
+* **Licence:** GVHMR's code and the SMPL/SMPL-X models are for education, research and non-profit use only. Check
+  their licences before any commercial use. BowlIQ's own code is unaffected.
+
+**Measured 3D (two cameras).** When a delivery has a side-on clip **and** a front-on or behind clip:
+1. **Sync:** audio cross-correlation, then refinement to the millisecond with both clips' body motion.
+2. **Calibrate**, in one of two ways:
+   * **Pitch markings:** `PUT /analysis/{id}/calibration` with ≥ 6 clicked landmarks per view, including a stump
+     top. `GET /calibration/landmarks` lists them.
+   * **Checkerboard:** `scripts/calibrate_checkerboard.py` builds the calibration file; upload it with
+     `method: provided`.
+3. **Triangulate** with Pose2Sim's confidence-weighted DLT.
+4. **Inverse kinematics** in OpenSim through Pose2Sim (optional: `requirements-twocam.txt`).
+
+These results are labelled **"Measured 3D"**, with higher confidence: High on their own, and Medium rather than Low
+when they disagree with 2D. Tested on synthetic cameras:
+* calibration recovers each camera to within 25 cm;
+* triangulation is accurate to within 3 cm and the knee angle to within 4°;
+* OpenSim IK recovers the model's own knee flexion to within 6°.
+
+No real calibrated two-camera clip was available to test end to end.
+
+**Angles.**
+* **With a body model** (GVHMR or Measured 3D), every angle metric comes from 3D by default
+  (`body3d.angle_source: 3d`). The 2D value is kept and the agreement shown in `context.angle_sources`.
+* **With the skeleton-based body**, the per-metric `angles.source` rules apply (knees from 2D; see v4.1).
+* `scripts/validate_body3d.py` prints the 3D-vs-2D table on the side-on clips.
+
+**Viewer** (results page → 3D body; React Three Fiber + drei, loaded only when opened):
+* **Scene:** matte stylised body with a cool rim light, a regulation pitch with creases and stumps, soft contact
+  shadows, and a dark studio background from the app theme.
+* **Camera:** presets for Side, Front, Top and Behind bowler, with smooth transitions; orbit and zoom.
+* **Timeline:** one timeline shared with the 2D video (the video is the clock, frame-exact), BFC / FFC / release
+  markers, speed 0.1×–1×, frame step.
+* **Overlays:** angle arcs with labels, bowling-wrist path, centre of mass with a velocity arrow, joint heat by
+  angular speed, foot-contact rings.
+* **Ghost:** your fastest other ball or the previous ball, as a translucent body aligned at release.
+* **Fallbacks:** a loading skeleton while the GLB loads, and the stick figure where WebGL isn't available.
+
+### The app (v7.0): sessions and the training loop
+
+The app is built around sessions. **Home → Capture → session report → training plan → re-test** is the main loop.
+The single-clip analysis is still at `/new`.
+
+* **Onboarding (`/onboarding`):** four skippable steps.
+  1. Profile: name, height, arm, type, level.
+  2. Goal: pace, accuracy, consistency or injury-free.
+  3. An animated filming guide.
+  4. First session: record or upload.
+
+  Everything is editable later in **Settings → Profile & goal**.
+* **Home (`/home`):**
+  * a greeting and your current focus fix (with its cue and drill from `coaching_notes.md`);
+  * **Start session**;
+  * the latest session card;
+  * sparklines over the last 10 sessions (ball speed, the focus metric, consistency);
+  * plan progress with today's checklist;
+  * this week's workload (balls, 4-week average, acute:chronic ratio, spike flags).
+* **Capture (`/capture`):**
+  * **Record** uses the phone or laptop camera. A live pose check runs in the browser (MediaPipe Pose Landmarker lite,
+    WebAssembly) and draws an outline. It checks the frame rate the camera reports, the whole body in view, and a
+    side-on view (shoulder width compared with trunk length). A green **Ready** shows once all three have held for a
+    second. Recording still works if the check can't load.
+  * **Upload** takes one nets video (up to 10 minutes) or up to 20 clips, by drag-and-drop with a queue.
+  * Both go in review mode.
+  * The browser's pose model is served by the backend: `/api/v1/public/models/pose-lite.task`, downloaded once from
+    Google's model store, checked by SHA-256 and cached in `backend/models/`. Its WebAssembly runtime is copied from
+    the npm package to `frontend/public/mediapipe/` on `npm run build` / `npm run dev`.
+* **Review filmstrip (`/sessions/{id}`):**
+  * the detected deliveries appear with thumbnails;
+  * you can preview, trim (start and end handles), split at the paused frame, merge neighbours, delete, or add a missed
+    ball by its release time;
+  * **Analyse** then runs each ball, with per-ball progress, and finished balls open straight away.
+* **Session report:**
+  * header: date, balls, median speed ± half IQR, consistency, action-type badge;
+  * three **session story** cards: biggest fix, improved since last session, and fatigue or consistency;
+  * a ball-by-ball strip;
+  * charts: metric by ball with its target band and fatigue trend, release-point scatter with the 95 % ellipse,
+    kinematic sequence curves with peaks, and phase timing;
+  * the top fixes on session medians, each with its best and worst ball side by side;
+  * a before/after table against the previous session.
+* **Delivery view (`/results/{id}`):**
+  * the 2D video and 3D body on one timeline, open by default;
+  * key-number cards, each opening **How we measured this**;
+  * annotation tools (line, angle with its value, circle, freehand, text), autosaved per delivery;
+  * comments pinned to frames;
+  * **Share** and an **Action card** (a 1080×1350 PNG drawn in the browser).
+* **Training plan (`/plan`):**
+  * built from a session's top three fixes;
+  * 14 days, with drills taken verbatim from `coaching_notes.md` and a cue each bowling day;
+  * rest on days 4, 7 and 11, and a re-test on day 14;
+  * a daily checklist (saved optimistically);
+  * the next session analysed after the re-test date becomes the automatic before/after.
+* **Share:**
+  * read-only links (`/share/{token}`) for a session or one delivery;
+  * a link shows only what it names, with media signed for exactly those analyses, and you can turn it off at any
+    time;
+  * the session PDF is at `/sessions/{id}/pdf`.
+* **Ask your analysis:** a side panel (`/` or the top-bar button).
+  * It uses Gemini on the free tier with `GEMINI_API_KEY`.
+  * It retrieves only your own stored data (profile, sessions, deliveries, trends) and the coaching notes.
+  * Every answer cites its sources.
+  * A validator rejects any number that isn't in the retrieved data (one retry, then a safe fallback), and it answers
+    "I don't have data for that." when the data isn't there.
+  * Without a key, the panel says how to add one.
+* **Polish:**
+  * skeleton loading states, empty states, toasts and optimistic updates;
+  * keyboard shortcuts (`g h`, `g c`, `g s`, `g p`, `/`, `?`, and `s` / `m` on a delivery);
+  * a mobile tab bar;
+  * an installable PWA (manifest, icons, a service worker that caches only the app shell, never API data or media);
+  * a WCAG AA pass (axe-core) at 390, 768 and 1440 px.
+
 ## 5. Metrics and sources
 
 | Key | View | Definition | Rule (benchmarks.yaml) | Source |
@@ -258,6 +477,9 @@ signed query from `/links` because `<video>`/`<img>` can't send headers. Users o
 | POST | `/jobs/{id}/mark` | `{ bfc, ffc, release, slow_motion? }` → finish a failed analysis with key moments marked by hand |
 | POST | `/analysis/{id}/reanalyze` | `{ bfc, ffc, release }` frame numbers set by hand → new job re-analysed with exactly those key moments (same video, same bowler) |
 | POST | `/analysis/{id}/recompute` | `{ view?, bowling_arm?, direction?, bowler_track_id?, bfc_frame?, ffc_frame?, release_frame?, height_cm?, clear? }` → recomputes this delivery in place from the cached keypoints (seconds); logged to `storage/corrections.jsonl` |
+| GET | `/analysis/{id}/body3d.glb`, `/analysis/{id}/body3d.json` | the 3D body (animated skinned GLB) and its joints, angles, COM, events |
+| PUT / GET / DELETE | `/analysis/{id}/calibration` | two-camera calibration (pitch markings or provided cameras) for Measured 3D |
+| GET | `/calibration/landmarks` | pitch landmarks (world positions) for calibration |
 | GET | `/analysis/{id}/debug/{name}` | diagnostics: `signals.png`, `context.json`, `bfc.jpg`, `ffc.jpg`, `release.jpg`, `roles.mp4`, `pose3d.json` |
 | GET | `/analysis/{id}/person/{cid}` | thumbnail of candidate person `cid` (from `context.candidates`) for "Choose bowler" |
 | GET | `/bowlers/{name}/summary?last=10` | consistent vs one-off issues across recent deliveries, strengths, trends, coach summary |
@@ -273,6 +495,23 @@ signed query from `/links` because `<video>`/`<img>` can't send headers. Users o
 | GET | `/benchmarks` | rules, methods and sources |
 | GET | `/samples`, `/samples/{name}` | sample clips |
 | GET | `/metrics` | Prometheus text: requests, job outcomes, stage time, queue depth |
+| GET / PUT | `/profile` | bowler profile and goal (onboarding / Settings) |
+| GET | `/dashboard` | home screen: focus fix (+ cue / drill), latest session, trends (last 10 sessions), workload, plan |
+| POST | `/sessions/{id}/upload` | one session video; form `review=1` stops after finding deliveries (status `review`), `fps` for browser recordings (WebM is converted to constant-frame-rate MP4) |
+| POST | `/sessions/{id}/clips` | 1–20 clips (≤ 30 s each), each one delivery; `review=1` waits for the filmstrip |
+| POST | `/sessions/{id}/analyse` | analyse every delivery still detected / pending / failed |
+| PATCH | `/sessions/{id}/deliveries/{did}` | `{ start_s, end_s }` trim |
+| GET | `/sessions/{id}/links` | signed query for session media (thumbnails, source video, PDF) |
+| GET | `/sessions/{id}/deliveries/{did}/thumb.jpg?f=`, `/source` | filmstrip thumbnail; the video a delivery is cut from (range support) |
+| GET | `/sessions/{id}/summary` | session summary + `per_ball`, best/worst ball per fix, kinematic-sequence curves, `vs_previous` |
+| GET | `/sessions/{id}/pdf` | session report PDF |
+| POST / GET / PATCH / DELETE | `/plans`, `/plans/current`, `/plans/{id}/items`, `/plans/{id}` | 2-week training plan from a session's fixes; tick items; end the plan. `retest` = automatic before/after |
+| GET / PUT | `/analysis/{id}/annotations` | drawings per frame (line, angle, circle, freehand, text; points 0–1) |
+| GET / POST / DELETE | `/analysis/{id}/comments` | comments pinned to frames |
+| POST / GET / DELETE | `/share`, `/share/{token}` | read-only share links for a session or delivery |
+| GET | `/public/share/{token}` | public: the shared session or delivery with media links signed for it only |
+| GET | `/public/models/pose-lite.task` | public: the browser pose model (pinned, SHA-256 checked) |
+| POST | `/ask` | `{ question, history, page }` → `{ answer, citations, no_data, checked }`; 20 per minute |
 
 Jobs live in SQLite and are claimed atomically by a worker (embedded thread or `python -m app.worker`) that renews a
 lease while working. On startup, jobs left `processing` whose lease has expired are marked failed with code

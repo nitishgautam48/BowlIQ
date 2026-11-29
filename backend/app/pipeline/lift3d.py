@@ -451,7 +451,9 @@ def _min_level(*lv: Optional[str]) -> str:
     return LEVELS[min(LEVELS.index(x) for x in vals)] if vals else "Medium"
 
 
-def apply_sources(meas: list, a3: dict[str, dict], events, main_view: str) -> tuple[list, dict]:
+def apply_sources(meas: list, a3: dict[str, dict], events, main_view: str, label: str = "3D lifted",
+                  force_rule: Optional[str] = None, origin: str = "MotionBERT, from the main clip",
+                  measured: bool = False) -> tuple[list, dict]:
     """Choose, per angle metric, between the 2D measurement and the 3D lifted value (angles.source / plane_max_deg)
     and set confidence: High only when 3D and a valid 2D agree within angles.agree_deg; Medium with one source; Low
     when they disagree. Returns (measurements, report {key: {2d, 3d, plane_offset_deg, source, confidence}})."""
@@ -461,9 +463,15 @@ def apply_sources(meas: list, a3: dict[str, dict], events, main_view: str) -> tu
     out, report = [], {}
     for m in meas:
         r3 = a3.get(m.key)
-        rule = str(A.source.get(m.key, "auto"))
+        rule = force_rule or str(A.source.get(m.key, "auto"))
         if r3 is None or m.view == "3d" or rule == "off":  # nothing lifted, already true 3D (two synced clips), or
             # 3D switched off for this metric: the 2D measurement stands as it is
+            out.append(m)
+            continue
+        if main_view in ("front-on", "behind") and not m.measured and not measured:
+            # Filmed along the pitch, one camera can't recover depth along the run (measured on the labelled clips:
+            # the lifted stride collapses to 0.03–0.18 × height), and side-on angles (knees, trunk flexion) depend on
+            # exactly that depth. Keep "Needs a side-on clip" rather than report a guess.
             out.append(m)
             continue
         same_clip = m.key in SAME_CLIP_2D or main_view in ("front-on", "behind")
@@ -475,18 +483,19 @@ def apply_sources(meas: list, a3: dict[str, dict], events, main_view: str) -> tu
         base = m.confidence if m.measured else ev_conf.get(r3["event"])
         if valid2:
             diff = abs(v3 - v2)
-            lv = "High" if diff <= A.agree_deg else "Low"
-            why = (f"3D lifted {v3:.0f}° and 2D side-on {v2:.0f}° agree within {A.agree_deg:g}°" if lv == "High" else
-                   f"3D lifted {v3:.0f}° and 2D {v2:.0f}° differ by {diff:.0f}° (more than {A.agree_deg:g}°)")
+            # measured (two calibrated cameras) outranks one camera: a disagreement costs less confidence
+            lv = "High" if diff <= A.agree_deg else ("Medium" if measured else "Low")
+            why = (f"{label} {v3:.0f}° and 2D side-on {v2:.0f}° agree within {A.agree_deg:g}°" if lv == "High" else
+                   f"{label} {v3:.0f}° and 2D {v2:.0f}° differ by {diff:.0f}° (more than {A.agree_deg:g}°)")
             why += f"; the limb's plane is {off:.0f}° from the picture, so the 2D view is valid."
         elif v2 is not None:
             lv = "Medium"
             why = (f"The limb's plane is {off:.0f}° from the picture (over {A.plane_max_deg:g}°), so the 2D value "
-                   f"({v2:.0f}°) is foreshortened; the 3D lifted value is used.")
+                   f"({v2:.0f}°) is foreshortened; the {label} value is used.")
         else:
-            lv = "Medium"
-            why = f"Only the 3D lifted value is available (MotionBERT, from the main clip; plane {off:.0f}° from the picture)."
-        src = "3D lifted" if use3 else "2D side-on" if main_view not in ("front-on", "behind") else f"2D {main_view}"
+            lv = "High" if measured else "Medium"
+            why = f"Only the {label} value is available ({origin}; plane {off:.0f}° from the picture)."
+        src = label if use3 else "2D side-on" if main_view not in ("front-on", "behind") else f"2D {main_view}"
         level = _min_level(lv, base)
         reason = f"Source: {src}. {why}" + (f" Limited by: {m.confidence_reason}" if level != lv and m.measured else "")
         value = v3 if use3 else v2

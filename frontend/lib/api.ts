@@ -6,7 +6,7 @@ import type {
 } from "@/types/analysis";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
-const V1 = `${API_URL}/api/v1`;
+export const V1 = `${API_URL}/api/v1`;
 const TOKEN_KEY = "bowliq.token.v1";
 const UPLOAD_TIMEOUT_MS = 15 * 60_000;
 
@@ -45,7 +45,7 @@ export function setToken(token: string | null): void {
   }
 }
 
-function authHeaders(extra?: HeadersInit): Headers {
+export function authHeaders(extra?: HeadersInit): Headers {
   const h = new Headers(extra);
   const t = getToken();
   if (t) h.set("Authorization", `Bearer ${t}`);
@@ -53,7 +53,7 @@ function authHeaders(extra?: HeadersInit): Headers {
   return h;
 }
 
-function onUnauthorized(): void {
+export function onUnauthorized(): void {
   if (typeof window === "undefined") return;
   setToken(null);
   if (!window.location.pathname.startsWith("/login")) {
@@ -61,7 +61,7 @@ function onUnauthorized(): void {
   }
 }
 
-async function parseError(res: Response): Promise<ApiError> {
+export async function parseError(res: Response): Promise<ApiError> {
   try {
     const body = await res.json();
     if (body && typeof body.code === "string") return new ApiError(body as ApiErrorBody, res.status);
@@ -71,7 +71,7 @@ async function parseError(res: Response): Promise<ApiError> {
   return new ApiError({ code: `HTTP_${res.status}`, message: `The server answered ${res.status}.`, fix: "Try again." }, res.status);
 }
 
-async function request<T>(path: string, init?: RequestInit & { noRedirect?: boolean }): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit & { noRedirect?: boolean }): Promise<T> {
   if (!init?.noRedirect && !getToken()) {
     onUnauthorized(); // not signed in: don't send a request that can only fail
     throw new ApiError({ code: "UNAUTHORIZED", message: "You are not signed in.", fix: "Sign in with your access token." }, 401);
@@ -216,6 +216,8 @@ const withQ = (url: string, q: string) => `${url}${url.includes("?") ? "&" : "?"
 const ver = (v?: string | null) => (v ? `v=${enc(v)}&` : "");
 export const videoUrl = (id: string, q: string, clean = false, v?: string | null) =>
   withQ(`${V1}/analysis/${enc(id)}/video${clean ? "?clean=true" : ""}`, ver(v) + q);
+export const body3dUrl = (id: string, kind: "glb" | "json", q: string, v?: string | null) =>
+  withQ(`${V1}/analysis/${enc(id)}/body3d.${kind}`, ver(v) + q);
 export const debugUrl = (id: string, name: string, q: string, v?: string | null) => withQ(`${V1}/analysis/${enc(id)}/debug/${name}`, ver(v) + q);
 export const personUrl = (id: string, cid: number, q: string) => withQ(`${V1}/analysis/${enc(id)}/person/${cid}`, q);
 export const jobVideoUrl = (jobId: string, q: string) => withQ(`${V1}/jobs/${enc(jobId)}/video`, q);

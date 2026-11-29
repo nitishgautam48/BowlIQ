@@ -5,18 +5,14 @@ template, so a report is always produced.
 """
 from __future__ import annotations
 
-import json
 import logging
-import random
 import re
-import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
 from pydantic import BaseModel
 
-from app.core.config import settings
 
 log = logging.getLogger("bowliq.report")
 NOTES_PATH = Path(__file__).with_name("coaching_notes.md")
@@ -220,31 +216,22 @@ def limits_note(fps: float, has_front: bool) -> str:
 
 
 def call_gemini(payload: dict) -> Optional[LLMReport]:
-    """One call with a 15 s timeout and a single retry on rate-limit/unavailable errors; None on any failure."""
-    if not settings.gemini_api_key:
+    """One structured call through app.core.gemini (60 s timeout, retries); None on any failure → the template."""
+    from app.core import llm
+    if not llm.available():
         return None
+    from app.core.gemini import GeminiUnavailable
     try:
-        from google import genai
-        from google.genai import types
-    except ImportError:
-        log.warning("google-genai is not installed; using the template")
+        return llm.generate_json(SYSTEM_PROMPT, payload, LLMReport, temperature=0.3)
+    except GeminiUnavailable as exc:
+        log.warning("Report writer (%s) unavailable (%s); using the template", llm.name(), exc.reason)
         return None
-    client = genai.Client(api_key=settings.gemini_api_key, http_options=types.HttpOptions(timeout=15_000))
-    config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, response_mime_type="application/json",
-                                         response_schema=LLMReport, temperature=0.3)
-    for attempt in range(2):
-        try:
-            resp = client.models.generate_content(model=settings.gemini_model,
-                                                  contents=json.dumps(payload, ensure_ascii=False), config=config)
-            return LLMReport.model_validate_json(resp.text or "")
-        except Exception as exc:  # network errors, 429 rate limits, invalid JSON → retry once, then template
-            transient = any(code in str(exc) for code in ("429", "500", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE"))
-            if attempt == 0 and transient:
-                time.sleep(1.5 + random.random())  # noqa: S311  # nosec B311 (retry jitter, not security)
-                continue
-            log.warning("Gemini unavailable (%s); using the template", type(exc).__name__)
-            return None
-    return None
+
+
+def llm_provider() -> str:
+    """Which model provider wrote the report text ("gemini" when unknown, for older callers and tests)."""
+    from app.core import llm
+    return llm.last.get("provider", "gemini")
 
 
 def generate_report(payload: dict, fps: float, has_front: bool) -> dict:
@@ -257,7 +244,7 @@ def generate_report(payload: dict, fps: float, has_front: bool) -> dict:
             log.warning("Discarding Gemini report: %s", "; ".join(problems))
             out = {**template_report(payload), "generated_by": "template"}
         else:
-            out = {**rep.model_dump(), "generated_by": "gemini"}
+            out = {**rep.model_dump(), "generated_by": llm_provider()}
     else:
         out = {**template_report(payload), "generated_by": "template"}
     out["limits_note"] = limits_note(fps, has_front)
