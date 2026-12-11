@@ -264,6 +264,8 @@ export interface ClipContext {
   view: Detection<string>;
   bowler: Detection<number>;
   candidates: PersonCandidate[];
+  /** Who decided which person is the bowler on each frame (SAM 3.1 masks when that optional tracker is on). */
+  bowler_tracking?: { by: string; frames_assigned?: number; frames_with_mask?: number; objects?: number };
 }
 
 export interface Overrides {

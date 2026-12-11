@@ -118,6 +118,10 @@ export function CheckDetection({ result, frame, goto, mediaQ, onRecomputed }: {
           <div className="small row" style={{ gap: 8 }}><b>Choose bowler</b>
             <ConfPip level={ctx.bowler.source === "user" ? "High" : ctx.bowler.confidence} reason={ctx.bowler.reasons.join(" ")} label={false} />
             <span className="xs mu">{ctx.bowler.reasons.join(" ")}</span></div>
+          {ctx.bowler_tracking?.by === "SAM 3.1 masks" && (
+            <span className="xs g">Followed with SAM 3.1: the bowler&apos;s outline chose the skeleton on {ctx.bowler_tracking.frames_assigned} frames
+              ({ctx.bowler_tracking.objects} people tracked).</span>
+          )}
           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
             {ctx.candidates.map((c) => {
               const chosen = (ov.bowler_track_id ?? ctx.bowler.value) === c.id;

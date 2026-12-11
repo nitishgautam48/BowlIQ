@@ -56,12 +56,14 @@ class ClipContext:
     identity_log: list = field(default_factory=list)  # left/right swap corrections
     fusion: Optional[dict] = None  # primary vs secondary pose estimator agreement
     engine: str = ""
+    sam: Optional[dict] = None  # SAM 3.1 bowler tracking summary when it chose the bowler
 
     def to_dict(self) -> dict:
         return {"rotation": self.rotation.to_dict(), "direction": self.direction.to_dict(),
                 "bowling_arm": self.arm.to_dict(), "view": self.view.to_dict(), "bowler": self.bowler.to_dict(),
                 "candidates": self.candidates, "roles": self.roles, "identity_corrections": self.identity_log,
-                "pose_engines": {"primary": self.engine, "agreement": self.fusion}}
+                "pose_engines": {"primary": self.engine, "agreement": self.fusion},
+                "bowler_tracking": ({"by": "SAM 3.1 masks", **self.sam} if self.sam else {"by": "motion and appearance"})}
 
     def low(self) -> list[str]:
         names = {"direction": self.direction, "bowling_arm": self.arm, "view": self.view, "bowler": self.bowler}

@@ -17,7 +17,10 @@ export function Report({ sm, links, ballHref, actions }: {
 }) {
   const s = sm.session;
   const balls = sm.per_ball;
-  const [metric, setMetric] = useState<string>("ball_speed");
+  // ball speed when it was tracked on any ball; otherwise the top fix's metric (so the strip and chart show numbers)
+  const hasSpeed = balls.some((b) => b.ball_speed_kmh != null);
+  const primary = hasSpeed ? null : (sm.fixes.find((f) => balls.some((b) => b.metrics[f.metric]?.value != null)) ?? null);
+  const [metric, setMetric] = useState<string>(hasSpeed || !primary ? "ball_speed" : primary.metric);
   const metricKeys = useMemo(() => Object.keys(sm.metrics).filter((k) => balls.some((b) => b.metrics[k]?.value != null)), [sm.metrics, balls]);
   const series = metric === "ball_speed" ? balls.map((b) => b.ball_speed_kmh) : balls.map((b) => b.metrics[metric]?.value ?? null);
   const fixFor = sm.fixes.find((f) => f.metric === metric);
@@ -59,7 +62,7 @@ export function Report({ sm, links, ballHref, actions }: {
 
       {balls.length > 0 && (
         <section className="card col" style={{ gap: 10 }} aria-label="Ball by ball">
-          <div className="spread"><span className="label">Ball by ball</span>
+          <div className="spread"><span className="label">Ball by ball · {hasSpeed ? "km/h" : primary ? `${primary.title.toLowerCase()} (${primary.unit})` : "km/h"}</span>
             <span className="xs mu row" style={{ gap: 10 }}>
               <span className="row" style={{ gap: 4 }}><span className="dot" style={{ background: "var(--gtx)" }} />on target</span>
               <span className="row" style={{ gap: 4 }}><span className="dot" style={{ background: "var(--atx)" }} />1–2 off</span>
@@ -70,7 +73,8 @@ export function Report({ sm, links, ballHref, actions }: {
               const body = (
                 <>
                   <span className="row xs" style={{ gap: 6 }}><span className="dot" style={{ background: ballDot(b.outside) }} />#{b.number}</span>
-                  <b className="mono">{b.ball_speed_kmh != null ? Math.round(b.ball_speed_kmh) : "–"}</b>
+                  <b className="mono">{b.ball_speed_kmh != null ? `${Math.round(b.ball_speed_kmh)}` : primary && b.metrics[primary.metric]?.value != null
+                    ? `${Math.round(b.metrics[primary.metric].value)}${primary.unit === "°" ? "°" : ""}` : "–"}</b>
                   <span className="xs mu">{b.outside ? `${b.outside} off target` : "all on target"}</span>
                 </>
               );

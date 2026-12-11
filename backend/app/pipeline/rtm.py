@@ -370,7 +370,7 @@ class RtmPoseEstimator:
                     progress(min(0.85, 0.85 * f / total))
         finally:
             cap.release()
-        seq = select(RawDetections(frames, fps, w, h, device_name()), selection)
+        seq = select(RawDetections(frames, fps, w, h, device_name(), video=str(video_path)), selection)
         # head + neck of the chosen person (for 3D lifting), by track id
         hn = np.full((len(frames), 2, 3), np.nan)
         tids = getattr(seq, "tids", None)

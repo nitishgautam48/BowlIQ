@@ -5,6 +5,7 @@
     python scripts/regression.py --only side_c1_30fps behind_c3_30fps
     python scripts/regression.py --jobs 2        # clips in parallel
     python scripts/regression.py --update-best   # accept the current results as the new best (only if none got worse)
+    python scripts/regression.py --sam --jobs 1  # bowler tracked with SAM 3.1 (GPU): exit 1 if any clip gets worse
 
 A clip PASSes when every labelled item is right (key moments within the sidecar's tolerance_frames — foot contacts
 never stricter than ±0.05 s, the heel-strike/foot-flat ambiguity — arm, direction, view). It counts as REVIEW (accepted) when something is off but the result is flagged needs_review with a reason that
@@ -54,7 +55,8 @@ def _key(name: str, video: Path, truth: dict) -> str:
     h = hashlib.sha1(video.read_bytes()).hexdigest()[:12]  # noqa: S324  # nosec B324 (cache key, not security)
     extra = json.dumps({k: truth.get(k) for k in ("trim_start_s", "trim_end_s", "side_tap")}, sort_keys=True)
     engine = os.getenv("BOWLIQ_POSE_BACKEND") or os.getenv("POSE_BACKEND", "auto")
-    return "rg" + hashlib.sha1(f"{name}{h}{extra}{engine}".encode()).hexdigest()[:16]  # noqa: S324  # nosec B324
+    sam = os.getenv("BOWLIQ_SAM_MODE", "")  # SAM 3.1 tracking chooses the bowler inside the (cached) pose stage
+    return "rg" + hashlib.sha1(f"{name}{h}{extra}{engine}{sam}".encode()).hexdigest()[:16]  # noqa: S324  # nosec B324
 
 
 def run_clip(name: str, truth: dict, fresh: bool, gemini: bool = False) -> dict:
@@ -131,6 +133,7 @@ def judge(name: str, truth: dict, out: dict) -> dict:
         status = "FAIL"
     err_s = round(sum(abs(e) for e in errs.values()) / fps, 4)
     return {"name": name, "status": status, "wrong": wrong, "errors": errs, "got": got, "err_s": err_s, "fps": fps,
+            "tracking": (r.get("context") or {}).get("bowler_tracking"),
             "needs_review": r.get("needs_review"), "reasons": r.get("review_reasons"), "secs": out.get("secs")}
 
 
@@ -152,10 +155,27 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", help="clip names (sidecar file names without .json)")
     ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--update-best", action="store_true", help="store the current results as the best (if none got worse)")
+    ap.add_argument("--sam", action="store_true", help="track the bowler with SAM 3.1 (tracking.sam in "
+                    "config/pipeline.yaml must point at SAM's Python; needs an NVIDIA GPU). Compared with the stored "
+                    "best: exit 1 if any clip gets worse. Can't be combined with --update-best.")
     ap.add_argument("--json", help="also write the full results to this file")
     ap.add_argument("--gemini", action="store_true", help="use the Gemini video check (needs GEMINI_API_KEY; sends the "
                     "clips to Google). Results are compared with tests/clips/best_gemini.json")
     a = ap.parse_args()
+    if a.sam:
+        if a.update_best:
+            print("--sam can't be combined with --update-best: the stored best is for the default tracker.")
+            return 2
+        os.environ["BOWLIQ_SAM_MODE"] = "on"
+        sys.path.insert(0, str(ROOT))
+        from app.pipeline import sam_track
+        ok, why = sam_track.available()
+        if not ok:
+            print(f"SAM 3.1 isn't usable, so this run would only repeat the default tracker: {why}")
+            print("Set tracking.sam.python in config/pipeline.yaml to SAM 3.1's Python (README → SAM 3.1 tracking).")
+            return 2
+        if a.jobs > 1:
+            print("Note: SAM 3.1 runs on the GPU; with --jobs > 1 clips compete for its memory (use --jobs 1 on 8 GB).")
     clips = sidecars(a.only)
     if not clips:
         print("No labelled clips found in tests/clips/ (add <name>.mp4 + <name>.json; see scripts/label_clip.py).")
@@ -189,6 +209,9 @@ def main() -> int:
             return s + ("!" if k in row["wrong"] else "")
         w = worse(row, best.get(n))
         note = (f"WORSE: {w}" if w else "") + (f" review: {'; '.join(row['reasons'])[:80]}" if row["needs_review"] else "")
+        if a.sam:
+            bt = row.get("tracking") or {}
+            note = (f"SAM {bt.get('frames_assigned')} fr " if bt.get("by") == "SAM 3.1 masks" else "SAM not used ") + note
         d = {"left_to_right": "→", "right_to_left": "←"}[row["got"]["direction"]]
         print(f"{n:28s} {row['status']:7s} {ev('bfc'):>9s} {ev('ffc'):>9s} {ev('release'):>9s}  "
               f"{mark('view', row['got']['view']):9s} {mark('bowling_arm', row['got']['bowling_arm']):5s} "

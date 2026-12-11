@@ -940,7 +940,8 @@ def analyse(files: AnalysisFiles, st: Prepared, params: dict, history: list[dict
         review.append("Gemini doesn't see a bowling delivery in this clip — check that the right clip was uploaded.")
     ctx = CX.ClipContext(st.rotation or CX.Detection("none", "Low"), dir_d, arm_d, view_d, bowler_d, cands,
                          roles=kin.roles, identity_log=list(kin.identity_log), fusion=getattr(pose, "fusion", None),
-                         engine=getattr(pose, "engine", "") or getattr(pose.raw, "device", ""))
+                         engine=getattr(pose, "engine", "") or getattr(pose.raw, "device", ""),
+                         sam=getattr(pose, "sam", None))
     on_stage("Finding key moments", 74)
     if estimated:
         warnings.append("The key moments couldn't be detected reliably, so they were estimated from the bowling arm. "

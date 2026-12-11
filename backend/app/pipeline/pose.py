@@ -161,7 +161,7 @@ class MediaPipePoseEstimator:
 
         dets, w, h, device = self._detect(video_path, fps, [None], progress)
         try:
-            seq = select(RawDetections(dets, fps, w, h, device), selection)
+            seq = select(RawDetections(dets, fps, w, h, device, video=str(video_path)), selection)
         except BowlIQError as exc:
             if exc.code != "POSE_NOT_FOUND" or not settings.adapt_video:
                 raise
@@ -169,7 +169,7 @@ class MediaPipePoseEstimator:
             # overlapping quarters of the picture and merge what each finds
             tiled, *_ = self._detect(video_path, fps, TILES, None)
             merged = [_merge(a, b, w) for a, b in zip(dets, tiled, strict=False)]
-            seq = select(RawDetections(merged, fps, w, h, device), selection)
+            seq = select(RawDetections(merged, fps, w, h, device, video=str(video_path)), selection)
             seq.tiled = True
         return zoom_refine(seq, video_path, fps, progress)
 

@@ -359,6 +359,56 @@ python scripts\make_sample.py
 * Port in use → `netstat -ano | findstr :8000`, then close that program, or start with `--port 8001` and set
   `NEXT_PUBLIC_API_URL=http://localhost:8001` in `frontend\.env.local` (then `npm run build` again).
 
+## SAM 3.1 bowler tracking (optional, needs the RTX 4060)
+
+SAM 3.1 runs in its own Python 3.12 environment (BowlIQ's backend stays as it is). One-time set-up in a new
+PowerShell window (Miniconda: `winget install Anaconda.Miniconda3`, then reopen PowerShell):
+
+```powershell
+conda create -n sam3 python=3.12 -y
+```
+
+```powershell
+conda activate sam3
+```
+
+```powershell
+pip install torch==2.10.0 torchvision --index-url https://download.pytorch.org/whl/cu128
+```
+
+```powershell
+cd E:\; git clone https://github.com/facebookresearch/sam3.git; cd E:\sam3; pip install -e .
+```
+
+Accept the licence on https://huggingface.co/facebook/sam3.1 (signed in), create a read token at
+https://huggingface.co/settings/tokens, then log in (it asks for the token; it's stored on your PC, not in BowlIQ):
+
+```powershell
+hf auth login
+```
+
+Find this environment's Python (copy the path it prints):
+
+```powershell
+python -c "import sys; print(sys.executable)"
+```
+
+Open BowlIQ's pipeline settings:
+
+```powershell
+notepad E:\bowliq\backend\config\pipeline.yaml
+```
+
+Under `tracking:` → `sam:`, set `mode: "auto"` and `python:` to the path you copied (keep the quotes), save. Then
+compare it with the regular tracker on the labelled clips (first run downloads the weights, ~3.5 GB):
+
+```powershell
+cd E:\bowliq\backend; .\.venv\Scripts\Activate.ps1; python scripts\regression.py --sam --jobs 1
+```
+
+"OK: no clip failed or got worse" means it's safe to keep on. Each row shows `SAM <n> fr` when SAM chose the bowler.
+If SAM 3.1 won't install on Windows (its official support is Linux), keep `mode: "off"`: nothing else changes.
+
 ## Updating to v7.0 (sessions app, training plan, share, Ask)
 
 Stop both terminals first (Ctrl+C). Unzip over the project (your `.env`, `storage`, `models` and `.venv` are kept):
@@ -373,7 +423,7 @@ Backend: no new Python packages. The database migrates itself to schema v4 on st
 cd E:\bowliq\backend; .\.venv\Scripts\Activate.ps1; python -m pytest -q -m "not slow"
 ```
 
-Expect `259 passed, 9 deselected` (about 10 minutes on the CPU).
+Expect `268 passed, 9 deselected` (about 10 minutes on the CPU).
 
 Frontend: one new package (`@mediapipe/tasks-vision`, the in-browser pose check for Record):
 

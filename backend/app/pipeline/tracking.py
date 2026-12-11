@@ -11,7 +11,7 @@ predicted motion, body size and appearance, so it doesn't jump to someone nearby
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import cv2
@@ -41,6 +41,8 @@ class RawDetections:
     width: int
     height: int
     device: str
+    video: Optional[str] = None  # the clip these detections come from (SAM 3.1 tracking reads the same frames)
+    sam_cache: Optional[object] = field(default=None, repr=False)  # SAM 3.1 masks, reused when re-selecting
 
 
 # ───────────────────────────── appearance ─────────────────────────────
@@ -413,7 +415,11 @@ def select(raw: RawDetections, selection: Optional[BowlerSelection] = None, rank
                           "Tap the bowler in the 'Select the delivery' step and analyse again.")
     seed = seeds[rank]
     tids = None
-    if any(d.tid is not None for frame in dets for d in frame):
+    sam_info = None
+    sam = _sam_follow(raw, dets, seed)  # optional SAM 3.1 masks decide who the bowler is on each frame
+    if sam is not None:
+        kp, z, sam_info = sam
+    elif any(d.tid is not None for frame in dets for d in frame):
         kp, z, tids = _follow_ids(dets, raw.fps, seed)
     else:
         kp, z = track_from_seed(dets, raw.fps, seed)
@@ -443,11 +449,32 @@ def select(raw: RawDetections, selection: Optional[BowlerSelection] = None, rank
     seq = PoseSequence(fps=raw.fps, width=raw.width, height=raw.height, kp=kp, device=raw.device,
                        people_detected_max=max(len(f) for f in raw.dets), detection_rate=rate, active_span=span,
                        z=z, raw=raw, selected_by=seed.how if rank == 0 else "auto-retry")
+    seq.sam = sam_info
     if tids is not None:
         tids[: span[0]] = [None] * span[0]
         tids[span[1] + 1:] = [None] * (len(tids) - span[1] - 1)
         seq.tids = tids
     return seq
+
+
+def _sam_follow(raw: RawDetections, dets: list[list[Det]], seed: Seed):
+    """SAM 3.1 tracking when switched on (tracking.sam.mode) and set up; None → the regular tracker."""
+    from app.pipeline import sam_track
+    if not sam_track.enabled() or not raw.video:
+        return None
+    near = [d for d in dets[seed.frame] if np.all(np.isfinite(centroid(d.kp)))] if 0 <= seed.frame < len(dets) else []
+    if near:
+        d = min(near, key=lambda d: np.linalg.norm(centroid(d.kp) - seed.c))
+        box = bbox(d.kp)
+    else:  # seed without a detection on its frame: a box of the seed's body size around its centre
+        half = 0.6 * seed.size
+        box = (seed.c[0] - 0.4 * seed.size, seed.c[1] - half, seed.c[0] + 0.4 * seed.size, seed.c[1] + half)
+    try:
+        return sam_track.follow(raw, dets, seed.frame, box, N_JOINTS)
+    except Exception:  # never let the optional tracker break an analysis
+        import logging
+        logging.getLogger("bowliq.sam").exception("SAM 3.1 tracking failed; using the regular tracker")
+        return None
 
 
 def _follow_ids(dets: list[list[Det]], fps: float, seed: Seed) -> tuple[np.ndarray, None, list]:

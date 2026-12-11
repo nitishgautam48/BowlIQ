@@ -75,6 +75,7 @@ class PoseSequence:
     disagreement: Optional[np.ndarray] = None  # (F, N_JOINTS) primary vs secondary distance, body heights
     engine: str = ""  # estimator that produced kp
     fusion: Optional[dict] = None  # summary of the primary/secondary comparison
+    sam: Optional[dict] = None  # SAM 3.1 tracking summary when it chose the bowler (frames assigned, object id …)
 
 
 @dataclass

@@ -144,4 +144,4 @@ class YoloPoseEstimator:
             cap.release()
         if progress:
             progress(1.0)
-        return select(RawDetections(cands, fps, w, h, "gpu" if half else "cpu"), selection)
+        return select(RawDetections(cands, fps, w, h, "gpu" if half else "cpu", video=str(video_path)), selection)

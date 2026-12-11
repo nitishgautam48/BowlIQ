@@ -363,6 +363,33 @@ No real calibrated two-camera clip was available to test end to end.
 * **Ghost:** your fastest other ball or the previous ball, as a translucent body aligned at release.
 * **Fallbacks:** a loading skeleton while the GLB loads, and the stick figure where WebGL isn't available.
 
+### SAM 3.1 bowler tracking (optional, v7.2)
+
+In a busy net, the hardest part is following the right person. A fielder or the next bowler running past just as the
+bowler plants into the delivery stride can pull the regular tracker (motion and appearance) onto the wrong person
+for the most important frames. With `tracking.sam.mode: auto`, Meta's **SAM 3.1** decides who the bowler is instead:
+
+* **How it works:**
+  * SAM 3.1 runs once per clip with the text prompt `person`, so it tracks every person and outlines each one on
+    every frame. It handles occlusion behind the batter, umpire or net.
+  * The bowler is the outline that covers the chosen seed: your tap, or the best run-up candidate.
+  * On each frame, the pose detection whose joints lie inside that outline becomes the bowler's skeleton.
+* **What stays the same:** joints, angles and key moments still come from the pose engine. SAM only decides who.
+* **Fallback:** any problem (not set up, no GPU, timeout, the bowler not found in SAM's output) falls back to the
+  regular tracker, exactly as before. Check detection shows "Followed with SAM 3.1" when it chose the bowler.
+* **Its own environment:** SAM 3.1 needs Python 3.12, PyTorch 2.7+ and an NVIDIA GPU with CUDA 12.6+, so it runs in
+  its own environment through `app/pipeline/sam_runner.py`, the same pattern as GVHMR. Set
+  `tracking.sam.python` to that environment's Python. The weights (`facebook/sam3.1` on Hugging Face) need the
+  licence accepted and `hf auth login`, or set `tracking.sam.checkpoint`.
+* **Checking it on your clips:** `python scripts/regression.py --sam --jobs 1` runs the labelled clips with SAM and
+  compares them with the stored best (exit 1 if any clip gets worse).
+* **What's been verified so far:**
+  * The runner was checked against the official predictor API (start_session / add_prompt / propagate_in_video /
+    close_session) with a stand-in package.
+  * A test reproduces the "passer-by" case: the regular tracker follows the wrong person for 19 of 40 frames, SAM's
+    outlines for 0.
+  * SAM 3.1 itself hasn't run here (no GPU), so the real comparison is the `--sam` regression on your machine.
+
 ### The app (v7.0): sessions and the training loop
 
 The app is built around sessions. **Home → Capture → session report → training plan → re-test** is the main loop.

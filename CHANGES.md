@@ -1,3 +1,25 @@
+# v7.2: optional SAM 3.1 bowler tracking
+
+* **What it does:** with `tracking.sam.mode: auto`, Meta's SAM 3.1 decides who the bowler is on each frame. It
+  outlines every person through the clip, the bowler's outline is chosen from your tap or the run-up ranking, and on
+  each frame the skeleton whose joints lie inside that outline is used. Joints and angles still come from the pose
+  engine.
+* **Safety:** it's off by default, runs in its own Python 3.12 environment (`app/pipeline/sam_runner.py`, like
+  GVHMR), and falls back to the regular tracker on any problem.
+* **Visibility:** the results record it (`context.bowler_tracking`), and Check detection says "Followed with SAM 3.1".
+* **Bug found by the new contract test:** run as a script from `app/pipeline/`, the runner's folder shadowed Python's
+  standard library through BowlIQ's own `types.py`. The runner now removes its folder from the import path first.
+* **Tests:**
+  * The runner is checked against the official sam3 request API with a stand-in package.
+  * A synthetic net reproduces the case SAM is for: a passer-by running the same way as the bowler plants. The
+    regular tracker follows the wrong person for 19 of 40 frames, SAM's outlines for 0.
+  * Every fallback path is tested.
+  * A full real-clip run with a stand-in SAM gives the same key moments as without it.
+* **`scripts/regression.py --sam`** compares the labelled clips with SAM against the stored best, on your GPU. SAM
+  3.1 itself couldn't run in the build environment (no GPU), so that comparison is still to be done.
+* **Session report:** when ball speed wasn't tracked, the ball strip and "By ball" chart show the top fix's metric
+  instead of dashes.
+
 # v7.1: fixes for session analysis, 3D sync and Ask
 
 * **Key moments, angles and overlay were wrong for clips analysed through a session (Capture).**

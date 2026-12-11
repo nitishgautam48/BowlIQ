@@ -92,6 +92,21 @@ tracking:
   min_on_screen_s: 0.3       # the bowler must be seen at least this long (else: no person found)
   min_detection_rate: 0.2    # … in at least this fraction of the span
   edge_frac: 0.01            # joints within this fraction of the frame edge are out-of-frame guesses
+  # Optional SAM 3.1 bowler tracking (app/pipeline/sam_track.py). SAM 3.1 segments every person through the clip; the
+  # bowler is the person whose mask matches the chosen seed (tap or run-up ranking), and on each frame the pose
+  # detection whose joints lie inside that mask is the bowler. Joints still come from the pose engine. Needs SAM 3.1
+  # in its own Python 3.12 env with an NVIDIA GPU (README → SAM 3.1 tracking); any failure falls back to the tracker.
+  sam:
+    mode: "off"              # off | auto (use it when set up) | on (same as auto, but log loudly when unavailable)
+    python: "python"         # SAM 3.1's own Python, e.g. C:\Users\you\miniconda3\envs\sam3\python.exe
+    checkpoint: ""           # sam3.1_multiplex.pt path; empty = download from Hugging Face (needs `hf auth login`)
+    prompt: "person"         # text prompt: every person is tracked, the bowler is picked among them
+    use_fa3: false           # FlashAttention 3 (faster; needs flash-attn-3 installed in the SAM env)
+    mask_max_side: 160       # masks are returned at most this many pixels on the long side (enough to assign joints)
+    dilate_frac: 0.02        # masks are grown by this fraction of the frame size before testing joints
+    min_inside: 0.6          # a detection is the bowler when at least this share of its seen joints is in the mask
+    min_seed_overlap: 0.3    # the bowler's mask must cover at least this share of the seed box on the seed frame
+    timeout_s: 900
 
 contacts:
   # A foot contact: the ankle's speed collapses versus its swing speed and its height stops falling.
