@@ -17,6 +17,9 @@
   * A full real-clip run with a stand-in SAM gives the same key moments as without it.
 * **`scripts/regression.py --sam`** compares the labelled clips with SAM against the stored best, on your GPU. SAM
   3.1 itself couldn't run in the build environment (no GPU), so that comparison is still to be done.
+* **CI fix:** a critical advisory published at the end of November for `cross-spawn` (pulled in through
+  `@react-three/drei` → `cross-env`, never run by BowlIQ) failed the frontend's `npm audit`. It's pinned to the
+  patched 7.1.2 with an npm `overrides` entry.
 * **Session report:** when ball speed wasn't tracked, the ball strip and "By ball" chart show the top fix's metric
   instead of dashes.
 
